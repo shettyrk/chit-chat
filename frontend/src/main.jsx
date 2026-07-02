@@ -30,8 +30,23 @@ import {
 } from 'lucide-react';
 import './styles.css';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
-const WS_URL = import.meta.env.VITE_WS_URL || '/ws';
+function defaultApiBaseUrl() {
+  if (typeof window === 'undefined') return '';
+  const { protocol, hostname, port } = window.location;
+  return port === '5173' || port === '5174' ? `${protocol}//${hostname}:8080` : '';
+}
+
+function cleanBaseUrl(value) {
+  return (value || '').replace(/\/+$/, '');
+}
+
+function joinUrl(baseUrl, path) {
+  const base = cleanBaseUrl(baseUrl);
+  return base ? `${base}${path}` : path;
+}
+
+const API_BASE_URL = cleanBaseUrl(import.meta.env.VITE_API_BASE_URL || defaultApiBaseUrl());
+const WS_URL = cleanBaseUrl(import.meta.env.VITE_WS_URL || joinUrl(API_BASE_URL, '/ws'));
 const ApiContext = createContext(null);
 const PROFILE_ABOUT = 'Hey there! I am using Chit Chat.';
 const SETTINGS_KEY = 'chit-chat-ui-settings';
@@ -61,6 +76,15 @@ function readStoredJson(key, fallback) {
   }
 }
 
+function parseFrameBody(body) {
+  try {
+    const parsed = JSON.parse(body);
+    return typeof parsed === 'string' ? JSON.parse(parsed) : parsed;
+  } catch {
+    return null;
+  }
+}
+
 function chatIdentity(chat) {
   if (chat.type === 'PRIVATE') return `PRIVATE:${[...chat.memberIds].sort((a, b) => a - b).join(':')}`;
   return `GROUP:${chat.id}`;
@@ -76,6 +100,15 @@ function dedupeChats(chats) {
   return [...byIdentity.values()].sort((a, b) => b.id - a.id);
 }
 
+function sortChatsByActivity(chats, lastMessageByChat = {}) {
+  return dedupeChats(chats).sort((a, b) => {
+    const aTime = new Date(lastMessageByChat[a.id]?.timestamp || a.createdAt || 0).getTime();
+    const bTime = new Date(lastMessageByChat[b.id]?.timestamp || b.createdAt || 0).getTime();
+    if (aTime !== bTime) return bTime - aTime;
+    return b.id - a.id;
+  });
+}
+
 function initialsForName(name = '') {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   const initials = parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : parts[0]?.slice(0, 2);
@@ -85,6 +118,13 @@ function initialsForName(name = '') {
 function formatTime(timestamp) {
   const date = timestamp ? new Date(timestamp) : new Date();
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function messagePreview(message) {
+  if (!message) return '';
+  if (message.type === 'IMAGE') return 'Photo';
+  if (message.type === 'FILE') return 'Attachment';
+  return message.content || 'Message';
 }
 
 function dayLabel(timestamp) {
@@ -123,12 +163,12 @@ function ApiProvider({ children }) {
   }, [session]);
 
   const startOtp = async (phone) => {
-    const { data } = await axios.post(`${API_BASE_URL}/api/users/otp/start`, { phone });
+    const { data } = await axios.post(joinUrl(API_BASE_URL, '/api/users/otp/start'), { phone });
     return data;
   };
 
   const verifyOtp = async (phone, code, name) => {
-    const { data } = await axios.post(`${API_BASE_URL}/api/users/otp/verify`, { phone, code, name });
+    const { data } = await axios.post(joinUrl(API_BASE_URL, '/api/users/otp/verify'), { phone, code, name });
     localStorage.setItem('session', JSON.stringify(data));
     setSession(data);
   };
@@ -209,10 +249,12 @@ function ChatApp() {
   const [chats, setChats] = useState([]);
   const [activeChat, setActiveChat] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [lastMessageByChat, setLastMessageByChat] = useState({});
   const [presenceByUser, setPresenceByUser] = useState({});
   const [typing, setTyping] = useState(null);
   const [query, setQuery] = useState('');
   const [view, setView] = useState('chats');
+  const [socketStatus, setSocketStatus] = useState('Connecting');
   const [settings, setSettings] = useState(() => readStoredJson(SETTINGS_KEY, DEFAULT_SETTINGS));
   const [profileForm, setProfileForm] = useState(() => ({
     name: session.user.name || '',
@@ -223,6 +265,7 @@ function ChatApp() {
   const stompRef = useRef(null);
   const activeChatRef = useRef(null);
   const knownChatIdsRef = useRef(new Set());
+  const lastMessageByChatRef = useRef({});
 
   const updateSetting = (key, value) => {
     setSettings((current) => ({ ...current, [key]: value }));
@@ -261,40 +304,98 @@ function ChatApp() {
     knownChatIdsRef.current = new Set(chats.map((chat) => chat.id));
   }, [chats]);
 
+  const rememberLastMessage = useCallback((message) => {
+    if (!message?.chatId) return;
+    const chatId = Number(message.chatId);
+    const existing = lastMessageByChatRef.current[chatId];
+    const existingTime = new Date(existing?.timestamp || 0).getTime();
+    const messageTime = new Date(message.timestamp || Date.now()).getTime();
+    if (existing && existingTime > messageTime) return;
+    const next = { ...lastMessageByChatRef.current, [chatId]: message };
+    lastMessageByChatRef.current = next;
+    setLastMessageByChat(next);
+    setChats((current) => sortChatsByActivity(current, next));
+  }, []);
+
+  const hydrateLastMessages = useCallback(async (chatList) => {
+    const latestMessages = await Promise.all(
+      chatList.map((chat) =>
+        api.get(`/api/messages/chats/${chat.id}`)
+          .then(({ data }) => data[data.length - 1] || null)
+          .catch(() => null)
+      )
+    );
+    const next = latestMessages.filter(Boolean).reduce((acc, message) => {
+      acc[Number(message.chatId)] = message;
+      return acc;
+    }, { ...lastMessageByChatRef.current });
+    lastMessageByChatRef.current = next;
+    setLastMessageByChat(next);
+    setChats((current) => sortChatsByActivity(current, next));
+  }, [api]);
+
   useEffect(() => {
     api.post(`/api/presence/${session.user.id}/online`).catch(() => {});
+    const markOffline = () => {
+      fetch(joinUrl(API_BASE_URL, `/api/presence/${session.user.id}/offline`), {
+        method: 'POST',
+        headers: session.token ? { Authorization: `Bearer ${session.token}` } : undefined,
+        keepalive: true
+      }).catch(() => {});
+    };
     const heartbeat = setInterval(() => {
       api.post(`/api/presence/${session.user.id}/online`).catch(() => {});
     }, 120000);
+    window.addEventListener('pagehide', markOffline);
     Promise.all([
       api.get('/api/users'),
       api.get(`/api/chats/users/${session.user.id}`).catch(() => ({ data: [] }))
     ]).then(([userResponse, chatResponse]) => {
       const otherUsers = userResponse.data.filter((user) => user.id !== session.user.id);
+      const nextChats = sortChatsByActivity(chatResponse.data, lastMessageByChatRef.current);
       setUsers(otherUsers);
-      setChats(dedupeChats(chatResponse.data));
+      setChats(nextChats);
+      hydrateLastMessages(nextChats);
       Promise.all(otherUsers.map((user) => api.get(`/api/presence/${user.id}`).catch(() => ({ data: { userId: user.id, status: user.status || 'OFFLINE' } }))))
         .then((responses) => {
           setPresenceByUser(Object.fromEntries(responses.map(({ data }) => [Number(data.userId), data.status])));
         });
     });
     return () => {
+      window.removeEventListener('pagehide', markOffline);
       clearInterval(heartbeat);
       api.post(`/api/presence/${session.user.id}/offline`).catch(() => {});
     };
-  }, [api, session.user.id]);
+  }, [api, hydrateLastMessages, session.token, session.user.id]);
 
   useEffect(() => {
+    let disposed = false;
     const client = new Client({
       webSocketFactory: () => new SockJS(WS_URL),
       reconnectDelay: 3000,
+      onWebSocketClose: () => {
+        if (!disposed) setSocketStatus('Reconnecting');
+      },
+      onWebSocketError: () => {
+        if (!disposed) setSocketStatus('Socket error');
+      },
+      onStompError: () => {
+        if (!disposed) setSocketStatus('Socket error');
+      },
       onConnect: () => {
+        if (disposed) return;
+        setSocketStatus('Live');
         client.subscribe(`/topic/messages/${session.user.id}`, (frame) => {
-          const message = JSON.parse(frame.body);
+          const message = parseFrameBody(frame.body);
+          if (!message?.id) return;
+          rememberLastMessage(message);
           setMessages((current) => current.some((item) => item.id === message.id) ? current : [...current, message]);
           if (!knownChatIdsRef.current.has(message.chatId)) {
             api.get(`/api/chats/${message.chatId}`).then(({ data }) => {
-              setChats((current) => dedupeChats(current.some((chat) => chat.id === data.id) ? current : [data, ...current]));
+              setChats((current) => {
+                const nextChats = current.some((chat) => chat.id === data.id) ? current : [data, ...current];
+                return sortChatsByActivity(nextChats, lastMessageByChatRef.current);
+              });
             }).catch(() => {});
           }
           if (activeChatRef.current?.id === message.chatId) {
@@ -302,39 +403,49 @@ function ChatApp() {
           }
         });
         client.subscribe('/topic/presence', (frame) => {
-          const event = JSON.parse(frame.body);
-          setPresenceByUser((current) => ({ ...current, [event.userId]: event.status }));
+          const event = parseFrameBody(frame.body);
+          if (!event?.userId) return;
+          setPresenceByUser((current) => ({ ...current, [Number(event.userId)]: event.status }));
         });
       }
     });
+    setSocketStatus('Connecting');
     client.activate();
     stompRef.current = client;
-    return () => client.deactivate();
-  }, [api, markMessagesRead, session.user.id]);
+    return () => {
+      disposed = true;
+      setSocketStatus('Offline');
+      client.deactivate();
+    };
+  }, [api, markMessagesRead, rememberLastMessage, session.user.id]);
 
   useEffect(() => {
     if (!activeChat || !stompRef.current?.connected) return undefined;
     const typingSub = stompRef.current.subscribe(`/topic/typing/${activeChat.id}`, (frame) => {
-      const event = JSON.parse(frame.body);
+      const event = parseFrameBody(frame.body);
+      if (!event) return;
       if (event.userId !== session.user.id) {
         setTyping(event.typing ? event.userId : null);
         if (event.typing) setTimeout(() => setTyping(null), 1800);
       }
     });
-    const readSub = stompRef.current.subscribe(`/topic/read/${activeChat.id}`, () => {
-      setMessages((current) => current.map((message) => message.chatId === activeChat.id ? { ...message, status: 'READ' } : message));
+    const readSub = stompRef.current.subscribe(`/topic/read/${activeChat.id}`, (frame) => {
+      const event = parseFrameBody(frame.body);
+      if (!event?.messageId) return;
+      setMessages((current) => current.map((message) => message.id === event.messageId ? { ...message, status: event.status } : message));
     });
     return () => {
       typingSub.unsubscribe();
       readSub.unsubscribe();
     };
-  }, [activeChat, session.user.id]);
+  }, [activeChat, session.user.id, socketStatus]);
 
   const openChat = async (chat) => {
     setView('chats');
     setActiveChat(chat);
     const { data } = await api.get(`/api/messages/chats/${chat.id}`);
     setMessages(data);
+    if (data.length) rememberLastMessage(data[data.length - 1]);
     markMessagesRead(chat.id, data);
   };
 
@@ -362,7 +473,7 @@ function ChatApp() {
     const existing = dedupeChats(chats).find((chat) => chat.type === 'PRIVATE' && chat.memberIds.includes(otherUserId));
     if (existing) return openChat(existing);
     const { data } = await api.post('/api/chats', { type: 'PRIVATE', memberIds: [session.user.id, otherUserId] });
-    setChats((current) => dedupeChats([data, ...current]));
+    setChats((current) => sortChatsByActivity([data, ...current], lastMessageByChatRef.current));
     return openChat(data);
   };
 
@@ -370,7 +481,7 @@ function ChatApp() {
     const selected = users.slice(0, 2).map((user) => user.id);
     if (!selected.length) return;
     const { data } = await api.post('/api/chats', { type: 'GROUP', name: 'New Group', memberIds: [session.user.id, ...selected] });
-    setChats((current) => dedupeChats([data, ...current]));
+    setChats((current) => sortChatsByActivity([data, ...current], lastMessageByChatRef.current));
     openChat(data);
   };
 
@@ -401,9 +512,9 @@ function ChatApp() {
   };
 
   const searchText = query.trim().toLowerCase();
-  const visibleChats = dedupeChats(chats).filter((chat) => {
+  const visibleChats = sortChatsByActivity(chats, lastMessageByChat).filter((chat) => {
     if (!searchText) return true;
-    return `${chatTitle(chat)} ${chatSubtitle(chat)}`.toLowerCase().includes(searchText);
+    return `${chatTitle(chat)} ${chatSubtitle(chat)} ${messagePreview(lastMessageByChat[chat.id])}`.toLowerCase().includes(searchText);
   });
   const visibleUsers = users.filter((user) => {
     if (!searchText) return true;
@@ -419,7 +530,7 @@ function ChatApp() {
           </button>
           <div>
             <strong>{session.user.name}</strong>
-            <span>{session.user.about || PROFILE_ABOUT}</span>
+            <span>{socketStatus === 'Live' ? session.user.about || PROFILE_ABOUT : `Sync ${socketStatus.toLowerCase()}`}</span>
           </div>
           <button className="icon-button" type="button" onClick={logout} title="Logout"><LogOut size={18} /></button>
         </div>
@@ -440,16 +551,21 @@ function ChatApp() {
             <section>
               <h2>Chats</h2>
               {visibleChats.length === 0 && <p className="empty-copy">No conversations yet</p>}
-              {visibleChats.map((chat) => (
-                <button key={chat.id} className={`chat-row ${activeChat?.id === chat.id ? 'active' : ''}`} type="button" onClick={() => openChat(chat)}>
-                  <Avatar label={chatTitle(chat)} status={chat.type === 'GROUP' ? null : chatSubtitle(chat)} group={chat.type === 'GROUP'} src={chatAvatarUrl(chat)} />
-                  <span>
-                    <strong>{chatTitle(chat)}</strong>
-                    <small>{chatSubtitle(chat)}</small>
-                  </span>
-                  <time>{chat.type === 'GROUP' ? 'Group' : 'Chat'}</time>
-                </button>
-              ))}
+              {visibleChats.map((chat) => {
+                const latestMessage = lastMessageByChat[chat.id];
+                const preview = messagePreview(latestMessage);
+                const ownLatest = latestMessage?.senderId === session.user.id;
+                return (
+                  <button key={chat.id} className={`chat-row ${activeChat?.id === chat.id ? 'active' : ''}`} type="button" onClick={() => openChat(chat)}>
+                    <Avatar label={chatTitle(chat)} status={chat.type === 'GROUP' ? null : chatSubtitle(chat)} group={chat.type === 'GROUP'} src={chatAvatarUrl(chat)} />
+                    <span>
+                      <strong>{chatTitle(chat)}</strong>
+                      <small>{preview ? `${ownLatest ? 'You: ' : ''}${preview}` : chatSubtitle(chat)}</small>
+                    </span>
+                    <time>{latestMessage?.timestamp ? formatTime(latestMessage.timestamp) : ''}</time>
+                  </button>
+                );
+              })}
             </section>
             <section>
               <h2>People</h2>
@@ -497,7 +613,10 @@ function ChatApp() {
         users={users}
         presenceByUser={presenceByUser}
         settings={settings}
-        onSent={(message) => setMessages((current) => [...current, message])}
+        onSent={(message) => {
+          setMessages((current) => current.some((item) => item.id === message.id) ? current : [...current, message]);
+          rememberLastMessage(message);
+        }}
       />
     </main>
   );

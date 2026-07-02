@@ -12,19 +12,22 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.example.natsspringchat",
       "infoPlist": {
-        "NSContactsUsageDescription": "Chit Chat uses your contacts to find people who already use the app."
+        "NSContactsUsageDescription": "Chit Chat uses your contacts to find people who already use the app.",
+        "NSUserNotificationsUsageDescription": "Chit Chat sends notifications for new messages."
       }
     },
     "android": {
       "package": "com.example.natsspringchat",
       "permissions": [
-        "READ_CONTACTS"
+        "READ_CONTACTS",
+        "POST_NOTIFICATIONS"
       ]
     },
     "plugins": [
       "expo-asset",
       "expo-contacts",
-      "expo-font"
+      "expo-font",
+      "expo-notifications"
     ]
   }
 }
