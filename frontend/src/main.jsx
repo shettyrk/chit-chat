@@ -3,12 +3,63 @@ import { createRoot } from 'react-dom/client';
 import axios from 'axios';
 import SockJS from 'sockjs-client';
 import { Client } from '@stomp/stompjs';
-import { Check, CheckCheck, Image, LogOut, MessageCircle, Paperclip, Search, Send, Users } from 'lucide-react';
+import {
+  Bell,
+  Camera,
+  Check,
+  CheckCheck,
+  ChevronRight,
+  Image,
+  Lock,
+  LogOut,
+  MessageCircle,
+  Moon,
+  MoreVertical,
+  Paperclip,
+  Phone,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Smile,
+  Sun,
+  User,
+  Users,
+  Video,
+  Volume2
+} from 'lucide-react';
 import './styles.css';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 const WS_URL = import.meta.env.VITE_WS_URL || '/ws';
 const ApiContext = createContext(null);
+const PROFILE_ABOUT = 'Hey there! I am using Chit Chat.';
+const SETTINGS_KEY = 'chit-chat-ui-settings';
+const DEFAULT_SETTINGS = {
+  theme: 'light',
+  wallpaper: 'doodle',
+  fontSize: 'normal',
+  enterToSend: true,
+  lastSeen: 'contacts',
+  profilePhoto: 'everyone',
+  aboutVisibility: 'contacts',
+  readReceipts: true,
+  groupInvites: 'contacts',
+  appLock: false,
+  messageNotifications: true,
+  groupNotifications: true,
+  sound: true,
+  desktopNotifications: false
+};
+
+function readStoredJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function chatIdentity(chat) {
   if (chat.type === 'PRIVATE') return `PRIVATE:${[...chat.memberIds].sort((a, b) => a - b).join(':')}`;
@@ -31,11 +82,27 @@ function initialsForName(name = '') {
   return (initials || 'CC').toUpperCase();
 }
 
-function Avatar({ label, status, group = false }) {
+function formatTime(timestamp) {
+  const date = timestamp ? new Date(timestamp) : new Date();
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function dayLabel(timestamp) {
+  const date = timestamp ? new Date(timestamp) : new Date();
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function Avatar({ label, status, group = false, src, size = 'normal' }) {
+  const online = status === 'ONLINE';
   return (
-    <span className={`avatar ${group ? 'group' : ''}`}>
-      {group ? '#' : initialsForName(label)}
-      {!group && status && <i className={status === 'ONLINE' ? 'online' : ''} />}
+    <span className={`avatar ${group ? 'group' : ''} ${size === 'large' ? 'large' : ''}`}>
+      {src ? <img src={src} alt="" /> : group ? <Users size={size === 'large' ? 28 : 18} /> : initialsForName(label)}
+      {!group && status && <i className={online ? 'online' : ''} />}
     </span>
   );
 }
@@ -66,12 +133,21 @@ function ApiProvider({ children }) {
     setSession(data);
   };
 
+  const updateSessionUser = (user) => {
+    setSession((current) => {
+      if (!current) return current;
+      const nextSession = { ...current, user: { ...current.user, ...user } };
+      localStorage.setItem('session', JSON.stringify(nextSession));
+      return nextSession;
+    });
+  };
+
   const logout = () => {
     localStorage.removeItem('session');
     setSession(null);
   };
 
-  return <ApiContext.Provider value={{ api, session, startOtp, verifyOtp, logout }}>{children}</ApiContext.Provider>;
+  return <ApiContext.Provider value={{ api, session, startOtp, verifyOtp, updateSessionUser, logout }}>{children}</ApiContext.Provider>;
 }
 
 function useApi() {
@@ -128,7 +204,7 @@ function AuthScreen() {
 }
 
 function ChatApp() {
-  const { api, session, logout } = useApi();
+  const { api, session, updateSessionUser, logout } = useApi();
   const [users, setUsers] = useState([]);
   const [chats, setChats] = useState([]);
   const [activeChat, setActiveChat] = useState(null);
@@ -136,11 +212,24 @@ function ChatApp() {
   const [presenceByUser, setPresenceByUser] = useState({});
   const [typing, setTyping] = useState(null);
   const [query, setQuery] = useState('');
+  const [view, setView] = useState('chats');
+  const [settings, setSettings] = useState(() => readStoredJson(SETTINGS_KEY, DEFAULT_SETTINGS));
+  const [profileForm, setProfileForm] = useState(() => ({
+    name: session.user.name || '',
+    about: session.user.about || PROFILE_ABOUT,
+    avatarUrl: session.user.avatarUrl || ''
+  }));
+  const [profileNotice, setProfileNotice] = useState('');
   const stompRef = useRef(null);
   const activeChatRef = useRef(null);
   const knownChatIdsRef = useRef(new Set());
 
+  const updateSetting = (key, value) => {
+    setSettings((current) => ({ ...current, [key]: value }));
+  };
+
   const markMessagesRead = useCallback((chatId, chatMessages) => {
+    if (!settings.readReceipts) return;
     chatMessages
       .filter((message) => message.senderId !== session.user.id)
       .forEach((message) => {
@@ -150,7 +239,19 @@ function ChatApp() {
           status: 'READ'
         }).catch(() => {});
       });
-  }, [api, session.user.id]);
+  }, [api, session.user.id, settings.readReceipts]);
+
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    setProfileForm({
+      name: session.user.name || '',
+      about: session.user.about || PROFILE_ABOUT,
+      avatarUrl: session.user.avatarUrl || ''
+    });
+  }, [session.user]);
 
   useEffect(() => {
     activeChatRef.current = activeChat;
@@ -212,7 +313,7 @@ function ChatApp() {
   }, [api, markMessagesRead, session.user.id]);
 
   useEffect(() => {
-    if (!activeChat || !stompRef.current?.connected) return;
+    if (!activeChat || !stompRef.current?.connected) return undefined;
     const typingSub = stompRef.current.subscribe(`/topic/typing/${activeChat.id}`, (frame) => {
       const event = JSON.parse(frame.body);
       if (event.userId !== session.user.id) {
@@ -230,17 +331,23 @@ function ChatApp() {
   }, [activeChat, session.user.id]);
 
   const openChat = async (chat) => {
+    setView('chats');
     setActiveChat(chat);
     const { data } = await api.get(`/api/messages/chats/${chat.id}`);
     setMessages(data);
     markMessagesRead(chat.id, data);
   };
 
+  const userForChat = (chat) => {
+    if (chat.type !== 'PRIVATE') return null;
+    const otherUserId = chat.memberIds.find((id) => id !== session.user.id);
+    return users.find((user) => user.id === otherUserId) || null;
+  };
+
   const chatTitle = (chat) => {
     if (chat.name) return chat.name;
     if (chat.type === 'GROUP') return 'Group chat';
-    const otherUserId = chat.memberIds.find((id) => id !== session.user.id);
-    return users.find((user) => user.id === otherUserId)?.name || `Private chat #${chat.id}`;
+    return userForChat(chat)?.name || `Private chat #${chat.id}`;
   };
 
   const chatSubtitle = (chat) => {
@@ -249,12 +356,14 @@ function ChatApp() {
     return presenceByUser[otherUserId] || 'OFFLINE';
   };
 
+  const chatAvatarUrl = (chat) => userForChat(chat)?.avatarUrl || '';
+
   const createPrivateChat = async (otherUserId) => {
     const existing = dedupeChats(chats).find((chat) => chat.type === 'PRIVATE' && chat.memberIds.includes(otherUserId));
     if (existing) return openChat(existing);
     const { data } = await api.post('/api/chats', { type: 'PRIVATE', memberIds: [session.user.id, otherUserId] });
     setChats((current) => dedupeChats([data, ...current]));
-    openChat(data);
+    return openChat(data);
   };
 
   const createGroup = async () => {
@@ -263,6 +372,32 @@ function ChatApp() {
     const { data } = await api.post('/api/chats', { type: 'GROUP', name: 'New Group', memberIds: [session.user.id, ...selected] });
     setChats((current) => dedupeChats([data, ...current]));
     openChat(data);
+  };
+
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    setProfileNotice('');
+    try {
+      const { data } = await api.patch(`/api/users/${session.user.id}/profile`, profileForm);
+      updateSessionUser(data);
+      setUsers((current) => current.map((user) => user.id === data.id ? data : user));
+      setProfileNotice('Profile saved');
+    } catch (error) {
+      setProfileNotice(error?.response?.data?.message || 'Profile could not be saved');
+    }
+  };
+
+  const requestDesktopNotifications = async (enabled) => {
+    if (!enabled) {
+      updateSetting('desktopNotifications', false);
+      return;
+    }
+    if (!('Notification' in window)) {
+      updateSetting('desktopNotifications', false);
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    updateSetting('desktopNotifications', permission === 'granted');
   };
 
   const searchText = query.trim().toLowerCase();
@@ -276,71 +411,273 @@ function ChatApp() {
   });
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell theme-${settings.theme} wallpaper-${settings.wallpaper} font-${settings.fontSize}`}>
       <aside className="sidebar">
         <div className="profile-row">
-          <Avatar label={session.user.name} status="ONLINE" />
+          <button className="avatar-button" type="button" onClick={() => setView('profile')} title="Profile settings">
+            <Avatar label={session.user.name} status="ONLINE" src={session.user.avatarUrl} />
+          </button>
           <div>
             <strong>{session.user.name}</strong>
-            <span>Online</span>
+            <span>{session.user.about || PROFILE_ABOUT}</span>
           </div>
-          <button className="icon-button" onClick={logout} title="Logout"><LogOut size={18} /></button>
+          <button className="icon-button" type="button" onClick={logout} title="Logout"><LogOut size={18} /></button>
         </div>
-        <label className="search-box">
-          <Search size={17} />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats or people" />
-        </label>
-        <button className="group-button" onClick={createGroup}><Users size={17} /> New group</button>
-        <section>
-          <h2>Chats</h2>
-          {visibleChats.map((chat) => (
-            <button key={chat.id} className={`chat-row ${activeChat?.id === chat.id ? 'active' : ''}`} onClick={() => openChat(chat)}>
-              <Avatar label={chatTitle(chat)} status={chat.type === 'GROUP' ? null : chatSubtitle(chat)} group={chat.type === 'GROUP'} />
-              <span>
-                <strong>{chatTitle(chat)}</strong>
-                <small>{chatSubtitle(chat)}</small>
-              </span>
-            </button>
-          ))}
-        </section>
-        <section>
-          <h2>People</h2>
-          {visibleUsers.map((user) => (
-            <button key={user.id} className="chat-row" onClick={() => createPrivateChat(user.id)}>
-              <Avatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} />
-              <span>
-                <strong>{user.name}</strong>
-                <small>{presenceByUser[user.id] || 'OFFLINE'}</small>
-              </span>
-              <MessageCircle size={17} />
-            </button>
-          ))}
-        </section>
+
+        <nav className="section-tabs" aria-label="Main sections">
+          <button className={view === 'chats' ? 'active' : ''} type="button" onClick={() => setView('chats')}><MessageCircle size={17} /> Chats</button>
+          <button className={view === 'profile' ? 'active' : ''} type="button" onClick={() => setView('profile')}><User size={17} /> Profile</button>
+          <button className={view === 'settings' ? 'active' : ''} type="button" onClick={() => setView('settings')}><Settings size={17} /> Settings</button>
+        </nav>
+
+        {view === 'chats' && (
+          <>
+            <label className="search-box">
+              <Search size={17} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search or start new chat" />
+            </label>
+            <button className="group-button" type="button" onClick={createGroup}><Users size={17} /> New group</button>
+            <section>
+              <h2>Chats</h2>
+              {visibleChats.length === 0 && <p className="empty-copy">No conversations yet</p>}
+              {visibleChats.map((chat) => (
+                <button key={chat.id} className={`chat-row ${activeChat?.id === chat.id ? 'active' : ''}`} type="button" onClick={() => openChat(chat)}>
+                  <Avatar label={chatTitle(chat)} status={chat.type === 'GROUP' ? null : chatSubtitle(chat)} group={chat.type === 'GROUP'} src={chatAvatarUrl(chat)} />
+                  <span>
+                    <strong>{chatTitle(chat)}</strong>
+                    <small>{chatSubtitle(chat)}</small>
+                  </span>
+                  <time>{chat.type === 'GROUP' ? 'Group' : 'Chat'}</time>
+                </button>
+              ))}
+            </section>
+            <section>
+              <h2>People</h2>
+              {visibleUsers.length === 0 && <p className="empty-copy">No people found</p>}
+              {visibleUsers.map((user) => (
+                <button key={user.id} className="chat-row" type="button" onClick={() => createPrivateChat(user.id)}>
+                  <Avatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} src={user.avatarUrl} />
+                  <span>
+                    <strong>{user.name}</strong>
+                    <small>{presenceByUser[user.id] || 'OFFLINE'}</small>
+                  </span>
+                  <MessageCircle size={17} />
+                </button>
+              ))}
+            </section>
+          </>
+        )}
+
+        {view === 'profile' && (
+          <ProfilePanel
+            form={profileForm}
+            phone={session.user.phone}
+            verified={session.user.phoneVerified}
+            notice={profileNotice}
+            onChange={setProfileForm}
+            onSubmit={saveProfile}
+          />
+        )}
+
+        {view === 'settings' && (
+          <SettingsPanel
+            settings={settings}
+            onSettingChange={updateSetting}
+            onDesktopNotificationsChange={requestDesktopNotifications}
+            onOpenProfile={() => setView('profile')}
+            onLogout={logout}
+          />
+        )}
       </aside>
+
       <ChatWindow
         chat={activeChat}
         messages={messages.filter((message) => message.chatId === activeChat?.id)}
         typing={typing}
         users={users}
         presenceByUser={presenceByUser}
+        settings={settings}
         onSent={(message) => setMessages((current) => [...current, message])}
       />
     </main>
   );
 }
 
-function ChatWindow({ chat, messages, typing, users, presenceByUser, onSent }) {
+function ProfilePanel({ form, phone, verified, notice, onChange, onSubmit }) {
+  const qrCells = Array.from({ length: 36 }, (_, index) => index);
+  return (
+    <form className="settings-panel" onSubmit={onSubmit}>
+      <div className="panel-heading">
+        <h2>Profile</h2>
+        <p>Manage your display photo, name, and about text.</p>
+      </div>
+      <div className="profile-preview">
+        <Avatar label={form.name} src={form.avatarUrl} size="large" />
+        <div>
+          <strong>{form.name || 'Your name'}</strong>
+          <span>{form.about || PROFILE_ABOUT}</span>
+        </div>
+      </div>
+      <label className="field">
+        <span>Profile photo URL</span>
+        <input value={form.avatarUrl} onChange={(e) => onChange((current) => ({ ...current, avatarUrl: e.target.value }))} placeholder="https://example.com/photo.jpg" />
+      </label>
+      <label className="field">
+        <span>Display name</span>
+        <input value={form.name} onChange={(e) => onChange((current) => ({ ...current, name: e.target.value }))} placeholder="Your name" />
+      </label>
+      <label className="field">
+        <span>About</span>
+        <textarea value={form.about} onChange={(e) => onChange((current) => ({ ...current, about: e.target.value }))} rows={3} />
+      </label>
+      <div className="profile-meta">
+        <Phone size={17} />
+        <div>
+          <strong>{phone}</strong>
+          <span>{verified ? 'Phone verified' : 'Phone not verified'}</span>
+        </div>
+      </div>
+      <div className="qr-share">
+        <div className="qr-grid">
+          {qrCells.map((cell) => <i key={cell} className={(cell * 7 + 3) % 5 < 2 ? 'filled' : ''} />)}
+        </div>
+        <span>Profile share code</span>
+      </div>
+      {notice && <p className="settings-note">{notice}</p>}
+      <button className="primary" type="submit">Save profile</button>
+    </form>
+  );
+}
+
+function SettingsPanel({ settings, onSettingChange, onDesktopNotificationsChange, onOpenProfile, onLogout }) {
+  return (
+    <div className="settings-panel">
+      <div className="panel-heading">
+        <h2>Settings</h2>
+        <p>Account, privacy, chats, and notifications.</p>
+      </div>
+
+      <section className="settings-group">
+        <button className="settings-link" type="button" onClick={onOpenProfile}>
+          <User size={18} />
+          <span>
+            <strong>Account</strong>
+            <small>Profile photo, name, phone</small>
+          </span>
+          <ChevronRight size={17} />
+        </button>
+        <button className="settings-link" type="button">
+          <Shield size={18} />
+          <span>
+            <strong>Linked devices</strong>
+            <small>Desktop and mobile sessions</small>
+          </span>
+          <ChevronRight size={17} />
+        </button>
+      </section>
+
+      <section className="settings-group">
+        <h3>Privacy</h3>
+        <SelectRow icon={Shield} title="Last seen and online" value={settings.lastSeen} onChange={(value) => onSettingChange('lastSeen', value)} options={[
+          ['everyone', 'Everyone'],
+          ['contacts', 'My contacts'],
+          ['nobody', 'Nobody']
+        ]} />
+        <SelectRow icon={Camera} title="Profile photo" value={settings.profilePhoto} onChange={(value) => onSettingChange('profilePhoto', value)} options={[
+          ['everyone', 'Everyone'],
+          ['contacts', 'My contacts'],
+          ['nobody', 'Nobody']
+        ]} />
+        <SelectRow icon={User} title="About" value={settings.aboutVisibility} onChange={(value) => onSettingChange('aboutVisibility', value)} options={[
+          ['everyone', 'Everyone'],
+          ['contacts', 'My contacts'],
+          ['nobody', 'Nobody']
+        ]} />
+        <ToggleRow icon={CheckCheck} title="Read receipts" detail="Show blue ticks when messages are read" checked={settings.readReceipts} onChange={(checked) => onSettingChange('readReceipts', checked)} />
+        <SelectRow icon={Users} title="Group invites" value={settings.groupInvites} onChange={(value) => onSettingChange('groupInvites', value)} options={[
+          ['everyone', 'Everyone'],
+          ['contacts', 'My contacts'],
+          ['nobody', 'Nobody']
+        ]} />
+        <ToggleRow icon={Lock} title="App lock" detail="Require device lock before opening chats" checked={settings.appLock} onChange={(checked) => onSettingChange('appLock', checked)} />
+      </section>
+
+      <section className="settings-group">
+        <h3>Chats</h3>
+        <div className="theme-switcher">
+          <button className={settings.theme === 'light' ? 'active' : ''} type="button" onClick={() => onSettingChange('theme', 'light')}><Sun size={16} /> Light</button>
+          <button className={settings.theme === 'dark' ? 'active' : ''} type="button" onClick={() => onSettingChange('theme', 'dark')}><Moon size={16} /> Dark</button>
+        </div>
+        <SelectRow icon={Image} title="Chat wallpaper" value={settings.wallpaper} onChange={(value) => onSettingChange('wallpaper', value)} options={[
+          ['doodle', 'Doodle'],
+          ['mint', 'Mint'],
+          ['plain', 'Plain']
+        ]} />
+        <SelectRow icon={MessageCircle} title="Font size" value={settings.fontSize} onChange={(value) => onSettingChange('fontSize', value)} options={[
+          ['compact', 'Compact'],
+          ['normal', 'Normal'],
+          ['large', 'Large']
+        ]} />
+        <ToggleRow icon={Send} title="Enter to send" detail="Use Shift + Enter for a new line" checked={settings.enterToSend} onChange={(checked) => onSettingChange('enterToSend', checked)} />
+      </section>
+
+      <section className="settings-group">
+        <h3>Notifications</h3>
+        <ToggleRow icon={Bell} title="Message notifications" detail="Notify for private chats" checked={settings.messageNotifications} onChange={(checked) => onSettingChange('messageNotifications', checked)} />
+        <ToggleRow icon={Users} title="Group notifications" detail="Notify for group messages" checked={settings.groupNotifications} onChange={(checked) => onSettingChange('groupNotifications', checked)} />
+        <ToggleRow icon={Volume2} title="Sound" detail="Play a sound for new messages" checked={settings.sound} onChange={(checked) => onSettingChange('sound', checked)} />
+        <ToggleRow icon={Bell} title="Desktop notifications" detail="Ask this browser for notification permission" checked={settings.desktopNotifications} onChange={onDesktopNotificationsChange} />
+      </section>
+
+      <button className="danger-button" type="button" onClick={onLogout}><LogOut size={17} /> Logout</button>
+    </div>
+  );
+}
+
+function ToggleRow({ icon: Icon, title, detail, checked, onChange }) {
+  return (
+    <button className="toggle-row" type="button" onClick={() => onChange(!checked)} role="switch" aria-checked={checked}>
+      <Icon size={18} />
+      <span>
+        <strong>{title}</strong>
+        {detail && <small>{detail}</small>}
+      </span>
+      <i className={`switch ${checked ? 'on' : ''}`} />
+    </button>
+  );
+}
+
+function SelectRow({ icon: Icon, title, value, options, onChange }) {
+  return (
+    <label className="select-row">
+      <Icon size={18} />
+      <span>{title}</span>
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        {options.map(([optionValue, label]) => <option key={optionValue} value={optionValue}>{label}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function ChatWindow({ chat, messages, typing, users, presenceByUser, settings, onSent }) {
   const { api, session } = useApi();
   const [text, setText] = useState('');
   const [file, setFile] = useState(null);
 
   if (!chat) {
-    return <section className="empty-state">Select a conversation</section>;
+    return (
+      <section className="empty-state">
+        <div className="empty-illustration"><MessageCircle size={48} /></div>
+        <h2>Chit Chat Web</h2>
+        <p>Select a conversation to start messaging.</p>
+      </section>
+    );
   }
 
   const recipients = chat.memberIds.filter((id) => id !== session.user.id);
   const otherUserId = chat.type === 'PRIVATE' ? recipients[0] : null;
-  const title = chat.name || (chat.type === 'GROUP' ? 'Group chat' : users.find((user) => user.id === otherUserId)?.name || 'Private chat');
+  const otherUser = users.find((user) => user.id === otherUserId);
+  const title = chat.name || (chat.type === 'GROUP' ? 'Group chat' : otherUser?.name || 'Private chat');
   const subtitle = typing
     ? `${users.find((user) => user.id === typing)?.name || 'Someone'} is typing`
     : chat.type === 'PRIVATE'
@@ -376,32 +713,55 @@ function ChatWindow({ chat, messages, typing, users, presenceByUser, onSent }) {
     sendTyping(false);
   };
 
+  const handleKeyDown = (event) => {
+    if (settings.enterToSend && event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  };
+
+  let previousDay = '';
+
   return (
     <section className="chat-window">
       <header className="chat-header">
-        <Avatar label={title} status={chat.type === 'PRIVATE' ? subtitle : null} group={chat.type === 'GROUP'} />
+        <Avatar label={title} status={chat.type === 'PRIVATE' ? subtitle : null} group={chat.type === 'GROUP'} src={otherUser?.avatarUrl} />
         <div>
           <strong>{title}</strong>
           <span>{subtitle}</span>
+        </div>
+        <div className="chat-actions">
+          <button className="icon-button" type="button" title="Voice call"><Phone size={18} /></button>
+          <button className="icon-button" type="button" title="Video call"><Video size={18} /></button>
+          <button className="icon-button" type="button" title="Chat options"><MoreVertical size={18} /></button>
         </div>
       </header>
       <div className="message-list">
         {messages.map((message) => {
           const own = message.senderId === session.user.id;
+          const currentDay = dayLabel(message.timestamp);
+          const showDay = currentDay !== previousDay;
+          previousDay = currentDay;
           return (
-            <article key={message.id} className={`bubble ${own ? 'own' : ''}`}>
-              {message.type === 'IMAGE' && <img src={`${API_BASE_URL}${message.mediaUrl}`} alt="" />}
-              {message.type === 'FILE' && <a href={`${API_BASE_URL}${message.mediaUrl}`}>Attachment</a>}
-              {message.content && <p>{message.content}</p>}
-              <footer>
-                <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
-                {own && <StatusIcon status={message.status || 'SENT'} />}
-              </footer>
-            </article>
+            <React.Fragment key={message.id}>
+              {showDay && <div className="date-chip">{currentDay}</div>}
+              <article className={`bubble ${own ? 'own' : ''}`}>
+                {message.type === 'IMAGE' && <img src={`${API_BASE_URL}${message.mediaUrl}`} alt="" />}
+                {message.type === 'FILE' && <a href={`${API_BASE_URL}${message.mediaUrl}`}>Attachment</a>}
+                {message.content && <p>{message.content}</p>}
+                <footer>
+                  <time>{formatTime(message.timestamp)}</time>
+                  {own && settings.readReceipts && <StatusIcon status={message.status || 'SENT'} />}
+                </footer>
+              </article>
+            </React.Fragment>
           );
         })}
       </div>
       <form className="composer" onSubmit={send}>
+        <button className="icon-button" type="button" title="Emoji" onClick={() => setText((current) => `${current}:)`)}>
+          <Smile size={18} />
+        </button>
         <label className="icon-button" title="Attach file">
           <Paperclip size={18} />
           <input type="file" onChange={(e) => setFile(e.target.files?.[0] || null)} />
@@ -410,12 +770,14 @@ function ChatWindow({ chat, messages, typing, users, presenceByUser, onSent }) {
           <Image size={18} />
           <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] || null)} />
         </label>
-        <input
+        <textarea
           value={text}
-          placeholder={file ? file.name : 'Message'}
+          placeholder={file ? file.name : 'Type a message'}
+          rows={1}
           onFocus={() => sendTyping(true)}
           onBlur={() => sendTyping(false)}
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={handleKeyDown}
         />
         <button className="send-button" type="submit" title="Send"><Send size={18} /></button>
       </form>

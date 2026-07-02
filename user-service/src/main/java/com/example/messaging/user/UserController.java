@@ -139,6 +139,21 @@ public class UserController {
         return UserView.from(users.findById(id).orElseThrow());
     }
 
+    @PatchMapping("/{id}/profile")
+    public UserView profile(@PathVariable("id") Long id, @RequestBody ProfileRequest request) {
+        User user = users.findById(id).orElseThrow();
+        if (request.name() != null && !request.name().isBlank()) {
+            user.setName(request.name().trim());
+        }
+        if (request.about() != null) {
+            user.setAbout(request.about().isBlank() ? "Hey there! I am using Chit Chat." : request.about().trim());
+        }
+        if (request.avatarUrl() != null) {
+            user.setAvatarUrl(request.avatarUrl().isBlank() ? null : request.avatarUrl().trim());
+        }
+        return UserView.from(users.save(user));
+    }
+
     @PatchMapping("/{id}/status")
     public UserView status(@PathVariable("id") Long id, @RequestBody Map<String, String> body) {
         User user = users.findById(id).orElseThrow();
@@ -196,7 +211,8 @@ record OtpStartView(String phone, int expiresInSeconds, String devCode) {}
 record ContactLookupRequest(List<String> phones) {}
 record RegisterRequest(String name, String phone, String password) {}
 record LoginRequest(String phone, String password) {}
-record UserView(Long id, String name, String phone, String status, String avatarUrl, boolean phoneVerified) {
+record ProfileRequest(String name, String about, String avatarUrl) {}
+record UserView(Long id, String name, String phone, String status, String avatarUrl, String about, boolean phoneVerified) {
     static UserView from(User user) {
         return new UserView(
                 user.getId(),
@@ -204,6 +220,7 @@ record UserView(Long id, String name, String phone, String status, String avatar
                 user.getPhone(),
                 user.getStatus(),
                 user.getAvatarUrl(),
+                user.getAbout(),
                 user.isPhoneVerified()
         );
     }
