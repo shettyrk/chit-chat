@@ -144,7 +144,7 @@ select:focus {
   --danger: #b42318;
   height: 100vh;
   display: grid;
-  grid-template-columns: 390px minmax(0, 1fr);
+  grid-template-columns: minmax(380px, 440px) minmax(0, 1fr);
   color: var(--text);
   background: var(--app-bg);
 }
@@ -171,12 +171,64 @@ select:focus {
 
 .sidebar {
   min-width: 0;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.sidebar-rail {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto auto auto auto auto minmax(20px, 1fr) auto;
+  gap: 8px;
+  padding: 12px 10px;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.rail-avatar,
+.rail-button {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--icon);
+  background: transparent;
+}
+
+.rail-avatar {
+  padding: 2px;
+}
+
+.rail-button:hover,
+.rail-button.active {
+  color: var(--primary);
+  background: var(--active);
+}
+
+.rail-status {
+  align-self: end;
+  justify-self: center;
+  width: 10px;
+  height: 10px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+
+.rail-status.online {
+  background: #25d366;
+}
+
+.sidebar-panel {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 12px;
-  border-right: 1px solid var(--line);
-  background: var(--panel);
   overflow-y: auto;
 }
 
@@ -185,8 +237,11 @@ select:focus {
   grid-template-columns: 44px minmax(0, 1fr) 40px;
   align-items: center;
   gap: 12px;
-  min-height: 56px;
-  padding: 4px;
+  min-height: 64px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
 }
 
 .profile-row div,
@@ -248,6 +303,19 @@ select:focus {
   height: 76px;
   flex-basis: 76px;
   font-size: 20px;
+}
+
+.avatar.small {
+  width: 32px;
+  height: 32px;
+  flex-basis: 32px;
+  font-size: 11px;
+}
+
+.avatar.small i {
+  width: 9px;
+  height: 9px;
+  border-width: 1px;
 }
 
 .avatar.group {
@@ -351,24 +419,59 @@ select:focus {
   color: var(--faint);
 }
 
-.group-button {
+.sidebar-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px 0;
+}
+
+.sidebar-heading h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.05;
+}
+
+.sidebar-heading p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sidebar-action {
   min-height: 44px;
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: center;
   gap: 8px;
+  padding: 0 12px;
   border-radius: 8px;
-  background: var(--primary);
-  color: #ffffff;
+  background: var(--surface);
+  color: var(--text);
   font-weight: 800;
 }
 
-.sidebar section {
+.sidebar-action:hover {
+  background: var(--active);
+  color: var(--primary);
+}
+
+.sidebar-action span {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.list-section,
+.member-list {
   display: grid;
   gap: 6px;
 }
 
-.sidebar h2,
+.list-section h2,
+.member-list h2,
 .settings-group h3 {
   margin: 8px 0 2px;
   font-size: 12px;
@@ -412,6 +515,108 @@ select:focus {
   margin: 8px 4px;
   color: var(--muted);
   font-size: 13px;
+}
+
+.group-panel {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.selected-members {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.selected-members p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.selected-member {
+  min-width: max-content;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 8px 2px 2px;
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--active);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.selected-member svg {
+  color: var(--muted);
+}
+
+.member-option {
+  width: 100%;
+  min-height: 54px;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  text-align: left;
+}
+
+.member-option:hover,
+.member-option.selected {
+  background: var(--active);
+}
+
+.member-option span {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.member-option strong,
+.selected-member span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-option small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.member-option i {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--primary);
+  background: var(--surface-2);
+  font-style: normal;
+}
+
+.member-option.selected i {
+  color: #ffffff;
+  background: var(--primary);
+}
+
+.group-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 10px;
 }
 
 .settings-panel {
@@ -826,8 +1031,32 @@ select:focus {
 
   .sidebar {
     min-height: 0;
+    grid-template-columns: 62px minmax(0, 1fr);
     border-right: 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .sidebar-rail {
+    padding: 8px 7px;
+  }
+
+  .rail-avatar,
+  .rail-button {
+    width: 46px;
+    height: 44px;
+  }
+
+  .sidebar-panel {
+    min-height: 0;
+    padding: 10px;
+  }
+
+  .profile-row {
+    min-height: 58px;
+  }
+
+  .sidebar-heading h1 {
+    font-size: 22px;
   }
 
   .chat-window {
@@ -860,9 +1089,5 @@ select:focus {
 
   .composer label[title="Attach image"] {
     display: none;
-  }
-
-  .section-tabs button {
-    font-size: 13px;
   }
 }

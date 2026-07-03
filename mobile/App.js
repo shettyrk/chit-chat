@@ -579,6 +579,7 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
     let disposed = false;
     const client = new Client({
       appendMissingNULLonIncoming: true,
+      connectHeaders: session.token ? { Authorization: `Bearer ${session.token}` } : {},
       debug: () => {},
       heartbeatIncoming: 0,
       heartbeatOutgoing: 20000,
@@ -642,7 +643,7 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
       stompRef.current = null;
       client.deactivate();
     };
-  }, [api, cacheIncomingMessage, cacheMessages, markMessagesRead, notifyIncomingMessage, session.user.id, updateChats, webSocketUrl]);
+  }, [api, cacheIncomingMessage, cacheMessages, markMessagesRead, notifyIncomingMessage, session.token, session.user.id, updateChats, webSocketUrl]);
 
   useEffect(() => {
     if (!activeChat || !socketConnected || !stompRef.current?.connected) return undefined;

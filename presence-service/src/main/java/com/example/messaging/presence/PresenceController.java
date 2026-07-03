@@ -3,7 +3,10 @@ package com.example.messaging.presence;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.nats.client.Connection;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -22,12 +25,14 @@ public class PresenceController {
     }
 
     @PostMapping("/{userId}/online")
-    public PresenceEvent online(@PathVariable("userId") Long userId) throws Exception {
+    public PresenceEvent online(@RequestHeader("X-User-Id") Long currentUserId, @PathVariable("userId") Long userId) throws Exception {
+        requireSelf(currentUserId, userId);
         return update(userId, "ONLINE");
     }
 
     @PostMapping("/{userId}/offline")
-    public PresenceEvent offline(@PathVariable("userId") Long userId) throws Exception {
+    public PresenceEvent offline(@RequestHeader("X-User-Id") Long currentUserId, @PathVariable("userId") Long userId) throws Exception {
+        requireSelf(currentUserId, userId);
         return update(userId, "OFFLINE");
     }
 
@@ -38,9 +43,10 @@ public class PresenceController {
     }
 
     @PostMapping("/typing")
-    public TypingEvent typing(@RequestBody TypingEvent event) throws Exception {
-        nats.publish("chat.typing." + event.chatId(), mapper.writeValueAsBytes(event));
-        return event;
+    public TypingEvent typing(@RequestHeader("X-User-Id") Long currentUserId, @RequestBody TypingEvent event) throws Exception {
+        TypingEvent trustedEvent = new TypingEvent(event.chatId(), currentUserId, event.typing());
+        nats.publish("chat.typing." + trustedEvent.chatId(), mapper.writeValueAsBytes(trustedEvent));
+        return trustedEvent;
     }
 
     private PresenceEvent update(Long userId, String status) throws Exception {
@@ -48,6 +54,12 @@ public class PresenceController {
         PresenceEvent event = new PresenceEvent(userId, status, Instant.now());
         nats.publish("user.status.update", mapper.writeValueAsBytes(event));
         return event;
+    }
+
+    private void requireSelf(Long currentUserId, Long targetUserId) {
+        if (currentUserId == null || !currentUserId.equals(targetUserId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Cannot update another user's presence");
+        }
     }
 }
 

@@ -1,7 +1,24 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-java-env: &java-env
+  JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError}
+  SERVER_ERROR_INCLUDE_MESSAGE: never
+
+x-security: &default-security
+  security_opt:
+    - no-new-privileges:true
+
 services:
   mysql:
     image: mysql:8.4
     restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-messaging}
@@ -12,119 +29,245 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 30s
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   nats:
     image: nats:2.10-alpine
     restart: unless-stopped
-    command: ["-js", "-m", "8222"]
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:8222/healthz | grep -q ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   api-gateway:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/api-gateway:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: api-gateway/Dockerfile
     restart: unless-stopped
     environment:
+      <<: *java-env
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      CORS_ALLOWED_ORIGIN_PATTERNS: ${CORS_ALLOWED_ORIGIN_PATTERNS:-https://your-domain.example}
+      CORS_ALLOWED_ORIGIN_PATTERNS: ${CORS_ALLOWED_ORIGIN_PATTERNS:?Set CORS_ALLOWED_ORIGIN_PATTERNS in .env}
       USER_SERVICE_URL: http://user-service:8081
       CHAT_SERVICE_URL: http://chat-service:8082
       MESSAGE_SERVICE_URL: http://message-service:8083
       PRESENCE_SERVICE_URL: http://presence-service:8084
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     depends_on:
-      - user-service
-      - chat-service
-      - message-service
-      - presence-service
+      user-service:
+        condition: service_healthy
+      chat-service:
+        condition: service_healthy
+      message-service:
+        condition: service_healthy
+      presence-service:
+        condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   user-service:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/user-service:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: user-service/Dockerfile
     restart: unless-stopped
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-messaging}?createDatabaseIfNotExist=true
+      <<: *java-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-messaging}?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       SPRING_DATA_REDIS_HOST: redis
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       PHONE_DEFAULT_COUNTRY_CODE: ${PHONE_DEFAULT_COUNTRY_CODE:-+91}
       OTP_RETURN_CODE: ${OTP_RETURN_CODE:-false}
+      OTP_TTL_SECONDS: ${OTP_TTL_SECONDS:-300}
+      OTP_RESEND_SECONDS: ${OTP_RESEND_SECONDS:-30}
+      OTP_MAX_ATTEMPTS: ${OTP_MAX_ATTEMPTS:-5}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
     depends_on:
       mysql:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   chat-service:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/chat-service:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: chat-service/Dockerfile
     restart: unless-stopped
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-messaging}?createDatabaseIfNotExist=true
+      <<: *java-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-messaging}?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8082/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
     depends_on:
       mysql:
         condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   message-service:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/message-service:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: message-service/Dockerfile
     restart: unless-stopped
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-messaging}?createDatabaseIfNotExist=true
+      <<: *java-env
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-messaging}?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       NATS_URL: nats://nats:4222
       MEDIA_DIR: /app/uploads
+      WEBSOCKET_ALLOWED_ORIGIN_PATTERNS: ${WEBSOCKET_ALLOWED_ORIGIN_PATTERNS:?Set WEBSOCKET_ALLOWED_ORIGIN_PATTERNS in .env}
     volumes:
       - media-uploads:/app/uploads
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
     depends_on:
       mysql:
         condition: service_healthy
       nats:
-        condition: service_started
+        condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   presence-service:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/presence-service:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: presence-service/Dockerfile
     restart: unless-stopped
     environment:
+      <<: *java-env
       NATS_URL: nats://nats:4222
       SPRING_DATA_REDIS_HOST: redis
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8084/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
     depends_on:
-      - redis
-      - nats
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   notification-service:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/notification-service:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: notification-service/Dockerfile
     restart: unless-stopped
     environment:
+      <<: *java-env
       NATS_URL: nats://nats:4222
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8085/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
     depends_on:
-      - nats
+      nats:
+        condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   frontend:
+    image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/frontend:${IMAGE_TAG:-latest}
     build:
       context: frontend
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
     depends_on:
-      - api-gateway
+      api-gateway:
+        condition: service_healthy
+    networks:
+      - private
+    logging: *default-logging
+    <<: *default-security
 
   caddy:
     image: caddy:2.8-alpine
     restart: unless-stopped
     environment:
-      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-:80}
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN in .env}
     ports:
       - "${PUBLIC_HTTP_PORT:-80}:80"
       - "${PUBLIC_HTTPS_PORT:-443}:443"
@@ -132,11 +275,28 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://frontend/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
     depends_on:
-      - frontend
+      frontend:
+        condition: service_healthy
+    networks:
+      - public
+      - private
+    logging: *default-logging
+    <<: *default-security
 
 volumes:
   caddy-config:
   caddy-data:
-  mysql-data:
   media-uploads:
+  mysql-data:
+  nats-data:
+  redis-data:
+
+networks:
+  public:
+  private:

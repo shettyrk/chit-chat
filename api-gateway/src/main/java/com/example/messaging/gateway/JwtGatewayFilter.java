@@ -35,27 +35,30 @@ public class JwtGatewayFilter implements GlobalFilter, Ordered {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
-        String path = exchange.getRequest().getURI().getPath();
-        if (exchange.getRequest().getMethod() == HttpMethod.OPTIONS
+        ServerWebExchange sanitized = exchange.mutate()
+                .request(builder -> builder.headers(headers -> headers.remove("X-User-Id")))
+                .build();
+        String path = sanitized.getRequest().getURI().getPath();
+        if (sanitized.getRequest().getMethod() == HttpMethod.OPTIONS
                 || PUBLIC_PATHS.stream().anyMatch(path::startsWith)
                 || path.startsWith("/actuator")) {
-            return chain.filter(exchange);
+            return chain.filter(sanitized);
         }
-        String authorization = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+        String authorization = sanitized.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         if (authorization == null || !authorization.startsWith("Bearer ")) {
-            exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-            return exchange.getResponse().setComplete();
+            sanitized.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+            return sanitized.getResponse().setComplete();
         }
         try {
             String token = authorization.substring(7);
             String subject = Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload().getSubject();
-            ServerWebExchange mutated = exchange.mutate()
-                    .request(builder -> builder.header("X-User-Id", subject))
+            ServerWebExchange mutated = sanitized.mutate()
+                    .request(builder -> builder.headers(headers -> headers.set("X-User-Id", subject)))
                     .build();
             return chain.filter(mutated);
         } catch (Exception ex) {
-            exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-            return exchange.getResponse().setComplete();
+            sanitized.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+            return sanitized.getResponse().setComplete();
         }
     }
 

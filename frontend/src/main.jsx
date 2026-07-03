@@ -17,6 +17,7 @@ import {
   MoreVertical,
   Paperclip,
   Phone,
+  Plus,
   Search,
   Send,
   Settings,
@@ -24,9 +25,11 @@ import {
   Smile,
   Sun,
   User,
+  UserPlus,
   Users,
   Video,
-  Volume2
+  Volume2,
+  X
 } from 'lucide-react';
 import './styles.css';
 
@@ -139,9 +142,10 @@ function dayLabel(timestamp) {
 
 function Avatar({ label, status, group = false, src, size = 'normal' }) {
   const online = status === 'ONLINE';
+  const sizeClass = size === 'large' ? 'large' : size === 'small' ? 'small' : '';
   return (
-    <span className={`avatar ${group ? 'group' : ''} ${size === 'large' ? 'large' : ''}`}>
-      {src ? <img src={src} alt="" /> : group ? <Users size={size === 'large' ? 28 : 18} /> : initialsForName(label)}
+    <span className={`avatar ${group ? 'group' : ''} ${sizeClass}`}>
+      {src ? <img src={src} alt="" /> : group ? <Users size={size === 'large' ? 28 : size === 'small' ? 15 : 18} /> : initialsForName(label)}
       {!group && status && <i className={online ? 'online' : ''} />}
     </span>
   );
@@ -254,6 +258,10 @@ function ChatApp() {
   const [typing, setTyping] = useState(null);
   const [query, setQuery] = useState('');
   const [view, setView] = useState('chats');
+  const [groupForm, setGroupForm] = useState({ name: '', memberIds: [] });
+  const [groupQuery, setGroupQuery] = useState('');
+  const [groupError, setGroupError] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
   const [socketStatus, setSocketStatus] = useState('Connecting');
   const [settings, setSettings] = useState(() => readStoredJson(SETTINGS_KEY, DEFAULT_SETTINGS));
   const [profileForm, setProfileForm] = useState(() => ({
@@ -372,6 +380,7 @@ function ChatApp() {
     let disposed = false;
     const client = new Client({
       webSocketFactory: () => new SockJS(WS_URL),
+      connectHeaders: session.token ? { Authorization: `Bearer ${session.token}` } : {},
       reconnectDelay: 3000,
       onWebSocketClose: () => {
         if (!disposed) setSocketStatus('Reconnecting');
@@ -417,7 +426,7 @@ function ChatApp() {
       setSocketStatus('Offline');
       client.deactivate();
     };
-  }, [api, markMessagesRead, rememberLastMessage, session.user.id]);
+  }, [api, markMessagesRead, rememberLastMessage, session.token, session.user.id]);
 
   useEffect(() => {
     if (!activeChat || !stompRef.current?.connected) return undefined;
@@ -443,10 +452,14 @@ function ChatApp() {
   const openChat = async (chat) => {
     setView('chats');
     setActiveChat(chat);
-    const { data } = await api.get(`/api/messages/chats/${chat.id}`);
-    setMessages(data);
-    if (data.length) rememberLastMessage(data[data.length - 1]);
-    markMessagesRead(chat.id, data);
+    try {
+      const { data } = await api.get(`/api/messages/chats/${chat.id}`);
+      setMessages(data);
+      if (data.length) rememberLastMessage(data[data.length - 1]);
+      markMessagesRead(chat.id, data);
+    } catch {
+      setMessages([]);
+    }
   };
 
   const userForChat = (chat) => {
@@ -477,12 +490,45 @@ function ChatApp() {
     return openChat(data);
   };
 
-  const createGroup = async () => {
-    const selected = users.slice(0, 2).map((user) => user.id);
-    if (!selected.length) return;
-    const { data } = await api.post('/api/chats', { type: 'GROUP', name: 'New Group', memberIds: [session.user.id, ...selected] });
-    setChats((current) => sortChatsByActivity([data, ...current], lastMessageByChatRef.current));
-    openChat(data);
+  const toggleGroupMember = (userId) => {
+    setGroupError('');
+    setGroupForm((current) => {
+      const memberIds = current.memberIds.includes(userId)
+        ? current.memberIds.filter((id) => id !== userId)
+        : [...current.memberIds, userId];
+      return { ...current, memberIds };
+    });
+  };
+
+  const resetGroupForm = () => {
+    setGroupForm({ name: '', memberIds: [] });
+    setGroupQuery('');
+    setGroupError('');
+  };
+
+  const createGroup = async (event) => {
+    event.preventDefault();
+    setGroupError('');
+    const selectedMemberIds = [...new Set(groupForm.memberIds)];
+    if (!selectedMemberIds.length) {
+      setGroupError('Choose at least one person for the group.');
+      return;
+    }
+    setGroupBusy(true);
+    try {
+      const { data } = await api.post('/api/chats', {
+        type: 'GROUP',
+        name: groupForm.name.trim() || 'New group',
+        memberIds: [...new Set([session.user.id, ...selectedMemberIds])]
+      });
+      setChats((current) => sortChatsByActivity([data, ...current], lastMessageByChatRef.current));
+      resetGroupForm();
+      await openChat(data);
+    } catch (error) {
+      setGroupError(error?.response?.data?.message || 'Group could not be created.');
+    } finally {
+      setGroupBusy(false);
+    }
   };
 
   const saveProfile = async (event) => {
@@ -524,86 +570,132 @@ function ChatApp() {
   return (
     <main className={`app-shell theme-${settings.theme} wallpaper-${settings.wallpaper} font-${settings.fontSize}`}>
       <aside className="sidebar">
-        <div className="profile-row">
-          <button className="avatar-button" type="button" onClick={() => setView('profile')} title="Profile settings">
+        <nav className="sidebar-rail" aria-label="Main sections">
+          <button className="rail-avatar" type="button" onClick={() => setView('profile')} title="Profile">
             <Avatar label={session.user.name} status="ONLINE" src={session.user.avatarUrl} />
           </button>
-          <div>
-            <strong>{session.user.name}</strong>
-            <span>{socketStatus === 'Live' ? session.user.about || PROFILE_ABOUT : `Sync ${socketStatus.toLowerCase()}`}</span>
-          </div>
-          <button className="icon-button" type="button" onClick={logout} title="Logout"><LogOut size={18} /></button>
-        </div>
-
-        <nav className="section-tabs" aria-label="Main sections">
-          <button className={view === 'chats' ? 'active' : ''} type="button" onClick={() => setView('chats')}><MessageCircle size={17} /> Chats</button>
-          <button className={view === 'profile' ? 'active' : ''} type="button" onClick={() => setView('profile')}><User size={17} /> Profile</button>
-          <button className={view === 'settings' ? 'active' : ''} type="button" onClick={() => setView('settings')}><Settings size={17} /> Settings</button>
+          <button className={`rail-button ${view === 'chats' ? 'active' : ''}`} type="button" onClick={() => setView('chats')} title="Chats">
+            <MessageCircle size={20} />
+          </button>
+          <button className={`rail-button ${view === 'newGroup' ? 'active' : ''}`} type="button" onClick={() => setView('newGroup')} title="New group">
+            <Users size={20} />
+          </button>
+          <button className={`rail-button ${view === 'profile' ? 'active' : ''}`} type="button" onClick={() => setView('profile')} title="Profile settings">
+            <User size={20} />
+          </button>
+          <button className={`rail-button ${view === 'settings' ? 'active' : ''}`} type="button" onClick={() => setView('settings')} title="Settings">
+            <Settings size={20} />
+          </button>
+          <span className={`rail-status ${socketStatus === 'Live' ? 'online' : ''}`} title={`Sync ${socketStatus}`} />
+          <button className="rail-button" type="button" onClick={logout} title="Logout">
+            <LogOut size={20} />
+          </button>
         </nav>
 
-        {view === 'chats' && (
-          <>
-            <label className="search-box">
-              <Search size={17} />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search or start new chat" />
-            </label>
-            <button className="group-button" type="button" onClick={createGroup}><Users size={17} /> New group</button>
-            <section>
-              <h2>Chats</h2>
-              {visibleChats.length === 0 && <p className="empty-copy">No conversations yet</p>}
-              {visibleChats.map((chat) => {
-                const latestMessage = lastMessageByChat[chat.id];
-                const preview = messagePreview(latestMessage);
-                const ownLatest = latestMessage?.senderId === session.user.id;
-                return (
-                  <button key={chat.id} className={`chat-row ${activeChat?.id === chat.id ? 'active' : ''}`} type="button" onClick={() => openChat(chat)}>
-                    <Avatar label={chatTitle(chat)} status={chat.type === 'GROUP' ? null : chatSubtitle(chat)} group={chat.type === 'GROUP'} src={chatAvatarUrl(chat)} />
+        <div className="sidebar-panel">
+          <div className="profile-row">
+            <button className="avatar-button" type="button" onClick={() => setView('profile')} title="Profile settings">
+              <Avatar label={session.user.name} status="ONLINE" src={session.user.avatarUrl} />
+            </button>
+            <div>
+              <strong>{session.user.name}</strong>
+              <span>{socketStatus === 'Live' ? session.user.about || PROFILE_ABOUT : `Sync ${socketStatus.toLowerCase()}`}</span>
+            </div>
+            <button className="icon-button" type="button" onClick={() => setView('newGroup')} title="Create group"><Plus size={18} /></button>
+          </div>
+
+          {view === 'chats' && (
+            <>
+              <div className="sidebar-heading">
+                <div>
+                  <h1>Chats</h1>
+                  <p>{visibleChats.length} conversation{visibleChats.length === 1 ? '' : 's'} available</p>
+                </div>
+              </div>
+              <label className="search-box">
+                <Search size={17} />
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats or people" />
+              </label>
+              <button className="sidebar-action" type="button" onClick={() => setView('newGroup')}>
+                <span><Users size={17} /> New group</span>
+                <ChevronRight size={17} />
+              </button>
+              <section className="list-section">
+                <h2>Chats</h2>
+                {visibleChats.length === 0 && <p className="empty-copy">No conversations yet</p>}
+                {visibleChats.map((chat) => {
+                  const latestMessage = lastMessageByChat[chat.id];
+                  const preview = messagePreview(latestMessage);
+                  const ownLatest = latestMessage?.senderId === session.user.id;
+                  return (
+                    <button key={chat.id} className={`chat-row ${activeChat?.id === chat.id ? 'active' : ''}`} type="button" onClick={() => openChat(chat)}>
+                      <Avatar label={chatTitle(chat)} status={chat.type === 'GROUP' ? null : chatSubtitle(chat)} group={chat.type === 'GROUP'} src={chatAvatarUrl(chat)} />
+                      <span>
+                        <strong>{chatTitle(chat)}</strong>
+                        <small>{preview ? `${ownLatest ? 'You: ' : ''}${preview}` : chatSubtitle(chat)}</small>
+                      </span>
+                      <time>{latestMessage?.timestamp ? formatTime(latestMessage.timestamp) : ''}</time>
+                    </button>
+                  );
+                })}
+              </section>
+              <section className="list-section">
+                <h2>People</h2>
+                {visibleUsers.length === 0 && <p className="empty-copy">No people found</p>}
+                {visibleUsers.map((user) => (
+                  <button key={user.id} className="chat-row" type="button" onClick={() => createPrivateChat(user.id)}>
+                    <Avatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} src={user.avatarUrl} />
                     <span>
-                      <strong>{chatTitle(chat)}</strong>
-                      <small>{preview ? `${ownLatest ? 'You: ' : ''}${preview}` : chatSubtitle(chat)}</small>
+                      <strong>{user.name}</strong>
+                      <small>{presenceByUser[user.id] || 'OFFLINE'}</small>
                     </span>
-                    <time>{latestMessage?.timestamp ? formatTime(latestMessage.timestamp) : ''}</time>
+                    <MessageCircle size={17} />
                   </button>
-                );
-              })}
-            </section>
-            <section>
-              <h2>People</h2>
-              {visibleUsers.length === 0 && <p className="empty-copy">No people found</p>}
-              {visibleUsers.map((user) => (
-                <button key={user.id} className="chat-row" type="button" onClick={() => createPrivateChat(user.id)}>
-                  <Avatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} src={user.avatarUrl} />
-                  <span>
-                    <strong>{user.name}</strong>
-                    <small>{presenceByUser[user.id] || 'OFFLINE'}</small>
-                  </span>
-                  <MessageCircle size={17} />
-                </button>
-              ))}
-            </section>
-          </>
-        )}
+                ))}
+              </section>
+            </>
+          )}
 
-        {view === 'profile' && (
-          <ProfilePanel
-            form={profileForm}
-            phone={session.user.phone}
-            verified={session.user.phoneVerified}
-            notice={profileNotice}
-            onChange={setProfileForm}
-            onSubmit={saveProfile}
-          />
-        )}
+          {view === 'newGroup' && (
+            <GroupPanel
+              form={groupForm}
+              users={users}
+              query={groupQuery}
+              presenceByUser={presenceByUser}
+              error={groupError}
+              busy={groupBusy}
+              onChange={setGroupForm}
+              onQueryChange={setGroupQuery}
+              onToggleMember={toggleGroupMember}
+              onSubmit={createGroup}
+              onCancel={() => {
+                resetGroupForm();
+                setView('chats');
+              }}
+            />
+          )}
 
-        {view === 'settings' && (
-          <SettingsPanel
-            settings={settings}
-            onSettingChange={updateSetting}
-            onDesktopNotificationsChange={requestDesktopNotifications}
-            onOpenProfile={() => setView('profile')}
-            onLogout={logout}
-          />
-        )}
+          {view === 'profile' && (
+            <ProfilePanel
+              form={profileForm}
+              phone={session.user.phone}
+              verified={session.user.phoneVerified}
+              notice={profileNotice}
+              onChange={setProfileForm}
+              onSubmit={saveProfile}
+            />
+          )}
+
+          {view === 'settings' && (
+            <SettingsPanel
+              settings={settings}
+              onSettingChange={updateSetting}
+              onDesktopNotificationsChange={requestDesktopNotifications}
+              onOpenProfile={() => setView('profile')}
+              onLogout={logout}
+            />
+          )}
+        </div>
       </aside>
 
       <ChatWindow
@@ -619,6 +711,83 @@ function ChatApp() {
         }}
       />
     </main>
+  );
+}
+
+function GroupPanel({ form, users, query, presenceByUser, error, busy, onChange, onQueryChange, onToggleMember, onSubmit, onCancel }) {
+  const searchText = query.trim().toLowerCase();
+  const selectedUsers = users.filter((user) => form.memberIds.includes(user.id));
+  const visibleUsers = users.filter((user) => {
+    if (!searchText) return true;
+    return `${user.name} ${user.phone || ''} ${presenceByUser[user.id] || ''}`.toLowerCase().includes(searchText);
+  });
+
+  return (
+    <form className="group-panel" onSubmit={onSubmit}>
+      <div className="panel-heading">
+        <h2>New group</h2>
+        <p>{selectedUsers.length} contact{selectedUsers.length === 1 ? '' : 's'} selected</p>
+      </div>
+
+      <label className="field">
+        <span>Group name</span>
+        <input
+          value={form.name}
+          onChange={(e) => onChange((current) => ({ ...current, name: e.target.value }))}
+          placeholder="Group name"
+        />
+      </label>
+
+      <div className="selected-members">
+        {selectedUsers.length === 0 ? (
+          <p>No members selected</p>
+        ) : selectedUsers.map((user) => (
+          <button key={user.id} className="selected-member" type="button" onClick={() => onToggleMember(user.id)} title={`Remove ${user.name}`}>
+            <Avatar label={user.name} src={user.avatarUrl} size="small" />
+            <span>{user.name}</span>
+            <X size={14} />
+          </button>
+        ))}
+      </div>
+
+      <label className="search-box">
+        <Search size={17} />
+        <input value={query} onChange={(e) => onQueryChange(e.target.value)} placeholder="Search people" />
+      </label>
+
+      <section className="member-list">
+        <h2>People</h2>
+        {users.length === 0 && <p className="empty-copy">No people available yet</p>}
+        {users.length > 0 && visibleUsers.length === 0 && <p className="empty-copy">No matching people</p>}
+        {visibleUsers.map((user) => {
+          const selected = form.memberIds.includes(user.id);
+          return (
+            <button
+              key={user.id}
+              className={`member-option ${selected ? 'selected' : ''}`}
+              type="button"
+              onClick={() => onToggleMember(user.id)}
+              aria-pressed={selected}
+            >
+              <Avatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} src={user.avatarUrl} size="small" />
+              <span>
+                <strong>{user.name}</strong>
+                <small>{presenceByUser[user.id] || 'OFFLINE'}</small>
+              </span>
+              <i>{selected ? <Check size={15} /> : <UserPlus size={15} />}</i>
+            </button>
+          );
+        })}
+      </section>
+
+      {error && <p className="error">{error}</p>}
+      <div className="group-actions">
+        <button className="secondary" type="button" onClick={onCancel}>Cancel</button>
+        <button className="primary" type="submit" disabled={busy || form.memberIds.length === 0}>
+          {busy ? 'Creating' : `Create group${form.memberIds.length ? ` (${form.memberIds.length + 1})` : ''}`}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -793,15 +962,23 @@ function ChatWindow({ chat, messages, typing, users, presenceByUser, settings, o
     );
   }
 
-  const recipients = chat.memberIds.filter((id) => id !== session.user.id);
+  const recipients = [...new Set(chat.memberIds.filter((id) => id !== session.user.id))];
   const otherUserId = chat.type === 'PRIVATE' ? recipients[0] : null;
   const otherUser = users.find((user) => user.id === otherUserId);
+  const groupMemberNames = chat.type === 'GROUP'
+    ? chat.memberIds
+      .map((id) => id === session.user.id ? 'You' : users.find((user) => user.id === id)?.name)
+      .filter(Boolean)
+    : [];
+  const groupPreview = groupMemberNames.length
+    ? `${chat.memberIds.length} members - ${groupMemberNames.slice(0, 4).join(', ')}${groupMemberNames.length > 4 ? '...' : ''}`
+    : `${chat.memberIds.length} members`;
   const title = chat.name || (chat.type === 'GROUP' ? 'Group chat' : otherUser?.name || 'Private chat');
   const subtitle = typing
     ? `${users.find((user) => user.id === typing)?.name || 'Someone'} is typing`
     : chat.type === 'PRIVATE'
       ? presenceByUser[otherUserId] || 'OFFLINE'
-      : `${chat.memberIds.length} members`;
+      : groupPreview;
   const sendTyping = (typingState) => {
     api.post('/api/presence/typing', { chatId: chat.id, userId: session.user.id, typing: typingState }).catch(() => {});
   };

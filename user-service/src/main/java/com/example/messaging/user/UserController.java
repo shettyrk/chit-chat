@@ -112,7 +112,7 @@ public class UserController {
 
     @PostMapping("/contacts/lookup")
     public List<UserView> lookupContacts(
-            @RequestHeader(value = "X-User-Id", required = false) Long currentUserId,
+            @RequestHeader("X-User-Id") Long currentUserId,
             @RequestBody ContactLookupRequest request
     ) {
         if (request.phones() == null || request.phones().isEmpty()) return List.of();
@@ -140,7 +140,12 @@ public class UserController {
     }
 
     @PatchMapping("/{id}/profile")
-    public UserView profile(@PathVariable("id") Long id, @RequestBody ProfileRequest request) {
+    public UserView profile(
+            @RequestHeader("X-User-Id") Long currentUserId,
+            @PathVariable("id") Long id,
+            @RequestBody ProfileRequest request
+    ) {
+        requireSelf(currentUserId, id);
         User user = users.findById(id).orElseThrow();
         if (request.name() != null && !request.name().isBlank()) {
             user.setName(request.name().trim());
@@ -155,7 +160,12 @@ public class UserController {
     }
 
     @PatchMapping("/{id}/status")
-    public UserView status(@PathVariable("id") Long id, @RequestBody Map<String, String> body) {
+    public UserView status(
+            @RequestHeader("X-User-Id") Long currentUserId,
+            @PathVariable("id") Long id,
+            @RequestBody Map<String, String> body
+    ) {
+        requireSelf(currentUserId, id);
         User user = users.findById(id).orElseThrow();
         user.setStatus(body.getOrDefault("status", "OFFLINE"));
         return UserView.from(users.save(user));
@@ -197,6 +207,12 @@ public class UserController {
             return users.findByPhone(raw);
         }
         return Optional.empty();
+    }
+
+    private void requireSelf(Long currentUserId, Long targetUserId) {
+        if (currentUserId == null || !currentUserId.equals(targetUserId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Cannot modify another user");
+        }
     }
 
     private String displayName(String name, String phone) {

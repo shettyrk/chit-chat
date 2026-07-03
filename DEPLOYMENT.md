@@ -51,8 +51,39 @@ Scale-up path:
 ## Files Added For Deployment
 
 - `.env.example`: production environment template.
-- `docker-compose.prod.yml`: production stack with only Caddy exposed publicly.
+- `docker-compose.prod.yml`: production stack with only Caddy exposed publicly, health checks, persistent volumes, log rotation, and registry image support.
 - `Caddyfile`: reverse proxy in front of the frontend Nginx container. If `PUBLIC_DOMAIN` is a real public domain, Caddy automatically requests HTTPS certificates.
+- `scripts/validate-prod-env.sh`: fails fast when required production settings are missing or unsafe.
+- `scripts/deploy-oracle.sh`: repeatable Oracle VM deploy script.
+- `scripts/backup-mysql.sh`: MySQL dump helper for pre-deploy backups.
+- `.github/workflows/ci.yml`: CI validation for backend, frontend, mobile dependencies, Docker builds, and Compose config.
+- `.github/workflows/deploy-oracle.yml`: manual CI/CD deploy path for Oracle VM.
+
+## CI/CD Modes
+
+You can deploy in either mode:
+
+| Mode | Use when | How |
+| --- | --- | --- |
+| Build on Oracle VM | You upload or clone the repo directly on the server | Keep `DEPLOY_BUILD_ON_SERVER=true` in `.env`, then run `./scripts/deploy-oracle.sh`. |
+| Build in GitHub Actions | You want repeatable CI-built images and faster server updates | Run the manual `Deploy To Oracle` workflow. It pushes images to GHCR and runs the server deploy script with `DEPLOY_BUILD_ON_SERVER=false`. |
+
+GitHub deploy secrets:
+
+```text
+ORACLE_HOST=<vm-public-ip-or-hostname>
+ORACLE_USER=<ssh-user>
+ORACLE_SSH_KEY=<private-key-with-access-to-the-vm>
+ORACLE_APP_DIR=/opt/chit-chat
+```
+
+For private GHCR packages, add this to the server `.env`:
+
+```env
+REGISTRY_SERVER=ghcr.io
+REGISTRY_USERNAME=<github-username>
+REGISTRY_TOKEN=<token-with-read-packages>
+```
 
 ## Deploy Full App Free On Oracle Cloud
 
@@ -93,16 +124,18 @@ PHONE_DEFAULT_COUNTRY_CODE=+91
 ```env
 PUBLIC_DOMAIN=chitchat.<your-public-ip>.sslip.io
 CORS_ALLOWED_ORIGIN_PATTERNS=https://chitchat.<your-public-ip>.sslip.io
+WEBSOCKET_ALLOWED_ORIGIN_PATTERNS=https://chitchat.<your-public-ip>.sslip.io
 PUBLIC_HTTP_PORT=80
 PUBLIC_HTTPS_PORT=443
 ```
 
 Example: if your VM IP is `203.0.113.10`, use `chitchat.203.0.113.10.sslip.io`.
 
-8. Start the stack:
+8. Validate and start the stack:
 
 ```bash
-docker compose --env-file .env -f docker-compose.prod.yml up -d --build
+./scripts/validate-prod-env.sh .env
+./scripts/deploy-oracle.sh
 docker compose --env-file .env -f docker-compose.prod.yml ps
 ```
 
@@ -113,6 +146,12 @@ curl https://chitchat.<your-public-ip>.sslip.io/actuator/health
 ```
 
 Open `https://chitchat.<your-public-ip>.sslip.io` in a browser.
+
+10. Before future deploys, take a database backup:
+
+```bash
+./scripts/backup-mysql.sh
+```
 
 ## Optional Static Frontend Hosting
 
@@ -174,3 +213,8 @@ Expo currently lists a free EAS plan with monthly Android and iOS build allowanc
 - `OtpService` still needs a real SMS provider before public launch.
 - Move media uploads to object storage before real traffic.
 - Add push notifications, delete-account, block/report, and privacy-policy flows before app-store release.
+- Plan an Expo SDK upgrade before mobile store release. The current Expo 52 dependency tree has high transitive npm audit findings that npm only resolves with a breaking Expo upgrade.
+- Keep OCI firewall/security lists limited to `80`, `443`, and SSH from your IP only.
+- Run `./scripts/backup-mysql.sh` before deploys until MySQL is moved to managed backups.
+- Use a real domain for `PUBLIC_DOMAIN`, `CORS_ALLOWED_ORIGIN_PATTERNS`, and `WEBSOCKET_ALLOWED_ORIGIN_PATTERNS`; do not use wildcard origins in production.
+- The Docker stack now authenticates REST with JWT at the gateway and authenticates STOMP WebSocket connects with the same JWT.

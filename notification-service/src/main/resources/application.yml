@@ -1,4 +1,24 @@
+server:
+  port: 8085
+  shutdown: graceful
+  error:
+    include-message: ${SERVER_ERROR_INCLUDE_MESSAGE:never}
+    include-binding-errors: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   application:
     name: notification-service
 app:

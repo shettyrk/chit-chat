@@ -56,14 +56,25 @@ The mobile app asks for contacts permission, reads phone numbers only, and calls
 
 ## Oracle Cloud Deployment
 
-1. Create an OCI VCN with a public subnet for the reverse proxy and private access for app dependencies.
-2. Create an Ubuntu compute instance, install Docker and Docker Compose, and clone this repo.
-3. Point DNS to the instance or to an OCI Load Balancer.
-4. Expose only `80` and `443` publicly. Keep `8081-8084`, `3306`, `6379`, `4222`, and `8222` private.
-5. Set production environment values: strong `JWT_SECRET`, real MySQL password, `OTP_RETURN_CODE=false`, and your SMS provider settings after wiring `OtpService`.
-6. Put Nginx or Caddy in front of the gateway and WebSocket endpoint with HTTPS.
-7. Run `docker compose up -d --build`.
-8. Move MySQL to OCI MySQL HeatWave, media to OCI Object Storage, and images to OCI Container Registry before real production traffic.
+1. Create an OCI Ubuntu VM and open only ports `80` and `443` in the subnet/security list.
+2. Install Docker, upload or clone this repo, then copy `.env.example` to `.env`.
+3. Fill strong production values for `MYSQL_ROOT_PASSWORD`, `JWT_SECRET`, `PUBLIC_DOMAIN`, `CORS_ALLOWED_ORIGIN_PATTERNS`, and `WEBSOCKET_ALLOWED_ORIGIN_PATTERNS`.
+4. Run `./scripts/validate-prod-env.sh .env`.
+5. Run `./scripts/deploy-oracle.sh` to build and start the production Compose stack.
+6. Run `./scripts/backup-mysql.sh` before upgrades or risky data changes.
+
+Production Compose exposes only Caddy publicly. MySQL, Redis, NATS, gateway, backend services, and frontend Nginx stay inside Docker networking.
+
+## CI/CD
+
+GitHub Actions are included:
+
+- `.github/workflows/ci.yml`: Maven verify, frontend build, mobile dependency install, npm audits, Docker builds, and production Compose validation.
+- `.github/workflows/deploy-oracle.yml`: manual workflow that builds images, pushes them to GHCR, uploads deployment files to an Oracle VM, and runs `scripts/deploy-oracle.sh`.
+
+Required GitHub secrets for Oracle deploy: `ORACLE_HOST`, `ORACLE_USER`, `ORACLE_SSH_KEY`, and `ORACLE_APP_DIR`.
+
+If GHCR images are private, set these in the server `.env`: `REGISTRY_SERVER=ghcr.io`, `REGISTRY_USERNAME=<github-user>`, and `REGISTRY_TOKEN=<token-with-read-packages>`.
 
 ## Mobile Release
 
@@ -103,4 +114,3 @@ Ordering is maintained per chat by storing `created_at` and using a per-chat pub
 ### Fault Tolerance
 
 The send API writes to MySQL before publishing. NATS JetStream can retain events for replay. Consumers use idempotent updates keyed by message ID. Services are stateless where possible, health-checked in Docker/Kubernetes, and can be restarted independently.
-
