@@ -1,8 +1,23 @@
 server:
   port: 8081
+  shutdown: graceful
   error:
-    include-message: always
+    include-message: ${SERVER_ERROR_INCLUDE_MESSAGE:never}
+    include-binding-errors: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   application:
     name: user-service
   datasource:
@@ -15,7 +30,7 @@ spring:
       port: ${SPRING_DATA_REDIS_PORT:6379}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:update}
     open-in-view: false
 app:
   jwt-secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}

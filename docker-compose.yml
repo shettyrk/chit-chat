@@ -86,6 +86,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/messaging?createDatabaseIfNotExist=true
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: root
+      JWT_SECRET: change-me-change-me-change-me-change-me
       NATS_URL: nats://nats:4222
     ports:
       - "8083:8083"

@@ -11,6 +11,7 @@ import {
   SafeAreaView,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View
@@ -20,16 +21,31 @@ import { StatusBar } from 'expo-status-bar';
 import * as Contacts from 'expo-contacts';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+import * as Notifications from 'expo-notifications';
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Client } from '@stomp/stompjs';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false
+  })
+});
 
 const DEFAULT_API_BASE_URL = Platform.OS === 'android' ? 'http://10.0.2.2:8080' : 'http://localhost:8080';
 const DEFAULT_WEB_SOCKET_URL = webSocketUrlFromApiBase(DEFAULT_API_BASE_URL);
 const STORAGE_KEYS = {
   apiBaseUrl: 'settings:apiBaseUrl',
   webSocketUrl: 'settings:webSocketUrl',
-  session: 'session'
+  session: 'session',
+  notificationSettings: 'settings:notificationSettings'
+};
+const DEFAULT_NOTIFICATION_SETTINGS = {
+  enabled: false,
+  previews: true,
+  sound: true
 };
 
 function normalizeUrl(value) {
@@ -367,11 +383,14 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
   const [groupName, setGroupName] = useState('New Group');
   const [selectedMemberIds, setSelectedMemberIds] = useState([]);
   const [query, setQuery] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [notificationSettings, setNotificationSettings] = useState(DEFAULT_NOTIFICATION_SETTINGS);
 
   const activeChatRef = useRef(null);
   const knownChatIdsRef = useRef(new Set());
   const stompRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const notificationSettingsRef = useRef(DEFAULT_NOTIFICATION_SETTINGS);
 
   useEffect(() => {
     activeChatRef.current = activeChat;
@@ -380,6 +399,16 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
   useEffect(() => {
     knownChatIdsRef.current = new Set(chats.map((chat) => chat.id));
   }, [chats]);
+
+  useEffect(() => {
+    readJson(STORAGE_KEYS.notificationSettings, DEFAULT_NOTIFICATION_SETTINGS)
+      .then((storedSettings) => setNotificationSettings({ ...DEFAULT_NOTIFICATION_SETTINGS, ...storedSettings }));
+  }, []);
+
+  useEffect(() => {
+    notificationSettingsRef.current = notificationSettings;
+    writeJson(STORAGE_KEYS.notificationSettings, notificationSettings).catch(() => {});
+  }, [notificationSettings]);
 
   const cacheMessages = useCallback((chatId, nextMessages) => {
     writeJson(messagesKey(chatId), nextMessages).catch(() => {});
@@ -409,6 +438,61 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
         }).catch(() => {});
       });
   }, [api, session.user.id]);
+
+  const requestNotificationPermission = useCallback(async () => {
+    try {
+      if (Platform.OS === 'android') {
+        await Notifications.setNotificationChannelAsync('messages', {
+          name: 'Messages',
+          importance: Notifications.AndroidImportance.DEFAULT,
+          vibrationPattern: [0, 250, 250, 250],
+          lightColor: '#00a884'
+        });
+      }
+      const current = await Notifications.getPermissionsAsync();
+      let status = current.status;
+      if (status !== 'granted') {
+        const requested = await Notifications.requestPermissionsAsync();
+        status = requested.status;
+      }
+      if (status !== 'granted') {
+        Alert.alert('Notifications disabled', 'Allow notifications in system settings to receive message alerts.');
+        setNotificationSettings((settings) => ({ ...settings, enabled: false }));
+        return false;
+      }
+      setNotificationSettings((settings) => ({ ...settings, enabled: true }));
+      return true;
+    } catch {
+      Alert.alert('Notifications unavailable', 'This device could not enable notifications right now.');
+      setNotificationSettings((settings) => ({ ...settings, enabled: false }));
+      return false;
+    }
+  }, []);
+
+  const setNotificationsEnabled = useCallback(async (enabled) => {
+    if (enabled) {
+      await requestNotificationPermission();
+    } else {
+      setNotificationSettings((settings) => ({ ...settings, enabled: false }));
+    }
+  }, [requestNotificationPermission]);
+
+  const notifyIncomingMessage = useCallback((message) => {
+    const settings = notificationSettingsRef.current;
+    if (!settings.enabled || activeChatRef.current?.id === message.chatId) return;
+    const body = settings.previews
+      ? message.content || (message.type === 'IMAGE' ? 'Photo' : 'Attachment')
+      : 'New message';
+    Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'New Chit Chat message',
+        body,
+        sound: settings.sound ? 'default' : undefined,
+        data: { chatId: message.chatId }
+      },
+      trigger: null
+    }).catch(() => {});
+  }, []);
 
   const loadLocalCache = useCallback(async () => {
     const [cachedUsers, cachedChats] = await Promise.all([
@@ -495,6 +579,7 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
     let disposed = false;
     const client = new Client({
       appendMissingNULLonIncoming: true,
+      connectHeaders: session.token ? { Authorization: `Bearer ${session.token}` } : {},
       debug: () => {},
       heartbeatIncoming: 0,
       heartbeatOutgoing: 20000,
@@ -519,6 +604,8 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
             return nextMessages;
           });
           markMessagesRead(message.chatId, [message]);
+        } else {
+          notifyIncomingMessage(message);
         }
         if (!knownChatIdsRef.current.has(message.chatId)) {
           api.get(`/api/chats/${message.chatId}`).then(({ data }) => {
@@ -556,7 +643,7 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
       stompRef.current = null;
       client.deactivate();
     };
-  }, [api, cacheIncomingMessage, cacheMessages, markMessagesRead, session.user.id, updateChats, webSocketUrl]);
+  }, [api, cacheIncomingMessage, cacheMessages, markMessagesRead, notifyIncomingMessage, session.token, session.user.id, updateChats, webSocketUrl]);
 
   useEffect(() => {
     if (!activeChat || !socketConnected || !stompRef.current?.connected) return undefined;
@@ -590,6 +677,7 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
   }, [activeChat, cacheMessages, session.user.id, socketConnected]);
 
   const openChat = async (chat) => {
+    setSettingsOpen(false);
     setActiveChat(chat);
     setTypingUserId(null);
     const cached = await readJson(messagesKey(chat.id), []);
@@ -779,13 +867,71 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
           <Pressable style={styles.iconButton} onPress={sync} disabled={loading}>
             {loading ? <ActivityIndicator size="small" color="#334155" /> : <Feather name="refresh-cw" size={18} color="#334155" />}
           </Pressable>
+          <Pressable style={styles.iconButton} onPress={() => {
+            setActiveChat(null);
+            setSettingsOpen(true);
+          }}>
+            <Feather name="settings" size={18} color="#334155" />
+          </Pressable>
           <Pressable style={styles.iconButton} onPress={onLogout}>
             <Feather name="log-out" size={18} color="#334155" />
           </Pressable>
         </View>
       </View>
 
-      {activeChat ? (
+      {settingsOpen ? (
+        <ScrollView style={styles.sidebar} contentContainerStyle={styles.sidebarContent}>
+          <View style={styles.settingsHeader}>
+            <Pressable style={styles.backButton} onPress={() => setSettingsOpen(false)}>
+              <Feather name="chevron-left" size={24} color="#0f5d55" />
+            </Pressable>
+            <Text style={styles.settingsTitle}>Settings</Text>
+          </View>
+
+          <View style={styles.mobileProfileCard}>
+            <UserAvatar label={session.user.name} status="ONLINE" size={54} />
+            <View style={styles.rowText}>
+              <Text style={styles.rowTitle} numberOfLines={1}>{session.user.name}</Text>
+              <Text style={styles.rowSubtitle} numberOfLines={1}>{session.user.phone}</Text>
+            </View>
+          </View>
+
+          <Text style={styles.sectionTitle}>Notifications</Text>
+          <View style={styles.settingCard}>
+            <SettingSwitch
+              icon="bell"
+              title="Push notifications"
+              detail="Show message alerts on this device"
+              value={notificationSettings.enabled}
+              onValueChange={setNotificationsEnabled}
+            />
+            <SettingSwitch
+              icon="message-square"
+              title="Message previews"
+              detail="Show message text in notifications"
+              value={notificationSettings.previews}
+              onValueChange={(value) => setNotificationSettings((settings) => ({ ...settings, previews: value }))}
+            />
+            <SettingSwitch
+              icon="volume-2"
+              title="Notification sound"
+              detail="Play the default device sound"
+              value={notificationSettings.sound}
+              onValueChange={(value) => setNotificationSettings((settings) => ({ ...settings, sound: value }))}
+            />
+          </View>
+
+          <Text style={styles.sectionTitle}>Privacy</Text>
+          <View style={styles.settingCard}>
+            <SettingSwitch icon="check-circle" title="Read receipts" detail="Send read status when opening chats" value />
+            <SettingSwitch icon="lock" title="App lock" detail="Use the device lock before opening chats" value={false} />
+          </View>
+
+          <Text style={styles.settingsHint}>
+            Remote push delivery still needs a backend device-token registration and Expo/APNs/FCM sender. This screen enables device notification permission and local alerts while the app receives live messages.
+          </Text>
+        </ScrollView>
+      ) : activeChat ? (
         <View style={styles.chatPane}>
           <View style={styles.chatHeader}>
             <Pressable style={styles.backButton} onPress={() => setActiveChat(null)}>
@@ -932,6 +1078,27 @@ function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout }) {
           ))}
         </ScrollView>
       )}
+    </View>
+  );
+}
+
+function SettingSwitch({ icon, title, detail, value, onValueChange }) {
+  return (
+    <View style={styles.settingSwitchRow}>
+      <View style={styles.settingSwitchIcon}>
+        <Feather name={icon} size={18} color="#0f5d55" />
+      </View>
+      <View style={styles.rowText}>
+        <Text style={styles.settingSwitchTitle} numberOfLines={1}>{title}</Text>
+        <Text style={styles.rowSubtitle} numberOfLines={2}>{detail}</Text>
+      </View>
+      <Switch
+        value={Boolean(value)}
+        onValueChange={onValueChange}
+        disabled={!onValueChange}
+        trackColor={{ false: '#cbd5e1', true: '#99f6e4' }}
+        thumbColor={value ? '#0f5d55' : '#f8fafc'}
+      />
     </View>
   );
 }
@@ -1131,6 +1298,65 @@ const styles = StyleSheet.create({
   sidebarContent: {
     padding: 14,
     paddingBottom: 24
+  },
+  settingsHeader: {
+    minHeight: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8
+  },
+  settingsTitle: {
+    color: '#0f172a',
+    fontSize: 22,
+    fontWeight: '800'
+  },
+  mobileProfileCard: {
+    minHeight: 78,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 8,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#dbe4f0'
+  },
+  settingCard: {
+    gap: 2,
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#dbe4f0'
+  },
+  settingSwitchRow: {
+    minHeight: 62,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 4
+  },
+  settingSwitchIcon: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    backgroundColor: '#e7f5f1'
+  },
+  settingSwitchTitle: {
+    color: '#0f172a',
+    fontSize: 15,
+    fontWeight: '800'
+  },
+  settingsHint: {
+    marginTop: 12,
+    paddingHorizontal: 4,
+    color: '#64748b',
+    fontSize: 12,
+    lineHeight: 18
   },
   searchBox: {
     minHeight: 46,

@@ -76,13 +76,17 @@ Implemented:
 - read message history
 - online heartbeat
 - presence lookup
+- notification permission settings
+- local device notifications for live incoming messages while the app connection is active
 
 Not yet implemented:
 
-- push notifications
+- remote push delivery from the backend when the app is fully backgrounded or closed
 - encrypted local storage
 - background sync
 - block/report/delete-account flows required for public app-store launch
+
+Remote push requires a backend device-token registration endpoint and an Expo/APNs/FCM sender in `notification-service`.
 
 ## Store Builds
 

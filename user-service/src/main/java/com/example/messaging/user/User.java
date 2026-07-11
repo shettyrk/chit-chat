@@ -15,6 +15,7 @@ public class User {
     private String passwordHash;
     private String status = "OFFLINE";
     private String avatarUrl;
+    private String about = "Hey there! I am using Chit Chat.";
     private boolean phoneVerified;
     private Instant createdAt = Instant.now();
 
@@ -29,6 +30,8 @@ public class User {
     public void setStatus(String status) { this.status = status; }
     public String getAvatarUrl() { return avatarUrl; }
     public void setAvatarUrl(String avatarUrl) { this.avatarUrl = avatarUrl; }
+    public String getAbout() { return about; }
+    public void setAbout(String about) { this.about = about; }
     public boolean isPhoneVerified() { return phoneVerified; }
     public void setPhoneVerified(boolean phoneVerified) { this.phoneVerified = phoneVerified; }
     public Instant getCreatedAt() { return createdAt; }
