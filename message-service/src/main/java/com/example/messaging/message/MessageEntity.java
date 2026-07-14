@@ -10,11 +10,14 @@ public class MessageEntity {
     private String id;
     private Long chatId;
     private Long senderId;
-    @Column(length = 4096)
+    @Column(length = 8192)
     private String content;
     @Enumerated(EnumType.STRING)
     private MessageType type;
     private String mediaUrl;
+    private String replyToMessageId;
+    @Column(length = 512)
+    private String replyPreview;
     private Instant timestamp = Instant.now();
 
     public String getId() { return id; }
@@ -29,6 +32,10 @@ public class MessageEntity {
     public void setType(MessageType type) { this.type = type; }
     public String getMediaUrl() { return mediaUrl; }
     public void setMediaUrl(String mediaUrl) { this.mediaUrl = mediaUrl; }
+    public String getReplyToMessageId() { return replyToMessageId; }
+    public void setReplyToMessageId(String replyToMessageId) { this.replyToMessageId = replyToMessageId; }
+    public String getReplyPreview() { return replyPreview; }
+    public void setReplyPreview(String replyPreview) { this.replyPreview = replyPreview; }
     public Instant getTimestamp() { return timestamp; }
 }
 
