@@ -11,17 +11,21 @@ public record MessageEvent(
         String content,
         MessageType type,
         String mediaUrl,
+        String replyToMessageId,
+        String replyPreview,
         Instant timestamp
 ) {
-    static MessageEvent from(MessageEntity message, List<Long> recipientIds) {
+    static MessageEvent from(MessageEntity message, List<Long> recipientIds, MessageCrypto crypto) {
         return new MessageEvent(
                 message.getId(),
                 message.getChatId(),
                 message.getSenderId(),
                 recipientIds,
-                message.getContent(),
+                crypto.decryptText(message.getContent()),
                 message.getType(),
                 message.getMediaUrl(),
+                message.getReplyToMessageId(),
+                crypto.decryptText(message.getReplyPreview()),
                 message.getTimestamp()
         );
     }

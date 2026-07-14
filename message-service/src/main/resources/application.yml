@@ -34,6 +34,7 @@ spring:
     open-in-view: false
 app:
   jwt-secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
+  encryption-key: ${MESSAGE_ENCRYPTION_KEY:${JWT_SECRET:change-me-change-me-change-me-change-me}}
   nats-url: ${NATS_URL:nats://localhost:4222}
   media-dir: ${MEDIA_DIR:uploads}
   websocket:

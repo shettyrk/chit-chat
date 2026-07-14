@@ -70,12 +70,17 @@ Implemented:
 - live STOMP message, presence, typing, and read-receipt subscriptions
 - private chat creation/reuse
 - group creation
+- group details, member lists, admin promotion/demotion, and member removal
 - send text messages
-- send image and file attachments from device pickers
+- reply to messages
+- send and preview multiple image/file attachments from device pickers
 - render image messages in the conversation
 - read message history
 - online heartbeat
 - presence lookup
+- saved contacts by phone number
+- profile editing
+- block, report, and delete-account flows
 - notification permission settings
 - local device notifications for live incoming messages while the app connection is active
 
@@ -84,7 +89,6 @@ Not yet implemented:
 - remote push delivery from the backend when the app is fully backgrounded or closed
 - encrypted local storage
 - background sync
-- block/report/delete-account flows required for public app-store launch
 
 Remote push requires a backend device-token registration endpoint and an Expo/APNs/FCM sender in `notification-service`.
 
