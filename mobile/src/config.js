@@ -1,10 +1,13 @@
 import { Platform } from 'react-native';
 
-export const DEFAULT_API_BASE_URL = Platform.OS === 'android' ? 'http://10.0.2.2:8080' : 'http://localhost:8080';
-export const DEFAULT_WEB_SOCKET_URL = webSocketUrlFromApiBase(DEFAULT_API_BASE_URL);
+const env = typeof process !== 'undefined' ? process.env : {};
+const localHost = Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
+
+export const DEFAULT_API_BASE_URL = normalizeUrl(env.EXPO_PUBLIC_API_BASE_URL || `http://${localHost}:8080`);
+export const DEFAULT_WEB_SOCKET_URL = normalizeWebSocketUrl(env.EXPO_PUBLIC_WS_URL, DEFAULT_API_BASE_URL);
 
 export function normalizeUrl(value) {
-  return value.trim().replace(/\/+$/, '');
+  return String(value || '').trim().replace(/\/+$/, '');
 }
 
 export function webSocketUrlFromApiBase(apiBaseUrl) {

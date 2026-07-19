@@ -33,6 +33,15 @@ export function dedupeChats(chats) {
   return [...byIdentity.values()].sort((a, b) => b.id - a.id);
 }
 
+export function sortChatsByActivity(chats, lastMessageByChat = {}) {
+  return dedupeChats(chats).sort((a, b) => {
+    const aTime = new Date(lastMessageByChat[a.id]?.timestamp || a.createdAt || 0).getTime();
+    const bTime = new Date(lastMessageByChat[b.id]?.timestamp || b.createdAt || 0).getTime();
+    if (aTime !== bTime) return bTime - aTime;
+    return b.id - a.id;
+  });
+}
+
 export function upsertMessage(messages, message) {
   if (messages.some((item) => item.id === message.id)) return messages;
   return [...messages, message].sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
@@ -42,6 +51,28 @@ export function fileNameFromUrl(mediaUrl) {
   if (!mediaUrl) return 'Attachment';
   const name = decodeURIComponent(mediaUrl.split('/').pop() || 'Attachment');
   return name.replace(/^[0-9a-f-]+-/i, '') || 'Attachment';
+}
+
+export function formatTime(timestamp) {
+  const date = timestamp ? new Date(timestamp) : new Date();
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function messagePreview(message) {
+  if (!message) return '';
+  if (message.type === 'IMAGE') return 'Photo';
+  if (message.type === 'FILE') return 'Attachment';
+  return message.content || 'Message';
+}
+
+export function dayLabel(timestamp) {
+  const date = timestamp ? new Date(timestamp) : new Date();
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function contactPhonesFromDeviceContacts(contacts) {

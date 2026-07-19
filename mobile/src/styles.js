@@ -14,21 +14,47 @@ export const styles = StyleSheet.create({
   authScreen: {
     flex: 1,
     justifyContent: 'center',
-    padding: 20,
-    backgroundColor: '#eef2ff'
+    padding: 24,
+    backgroundColor: '#d9fdd3'
   },
   panel: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
     gap: 14,
-    padding: 22,
+    padding: 28,
     borderRadius: 8,
     backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: '#dbe4f0'
+    borderColor: '#d8e3df',
+    ...Platform.select({
+      ios: {
+        shadowColor: '#111b21',
+        shadowOffset: { width: 0, height: 12 },
+        shadowOpacity: 0.12,
+        shadowRadius: 24
+      },
+      android: {
+        elevation: 5
+      }
+    })
+  },
+  brandMark: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    backgroundColor: '#008069'
+  },
+  brandMarkText: {
+    color: '#ffffff',
+    fontWeight: '800'
   },
   title: {
     fontSize: 30,
     fontWeight: '800',
-    color: '#0f172a'
+    color: '#111b21'
   },
   segmented: {
     flexDirection: 'row',
@@ -44,7 +70,7 @@ export const styles = StyleSheet.create({
     backgroundColor: '#f7fafc'
   },
   segmentActive: {
-    backgroundColor: '#2563eb'
+    backgroundColor: '#008069'
   },
   segmentText: {
     color: '#334155',
@@ -58,33 +84,33 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#dbe4f0',
+    borderColor: '#d8e3df',
     backgroundColor: '#ffffff',
-    color: '#0f172a'
+    color: '#111b21'
   },
   primaryButton: {
     minHeight: 46,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 8,
-    backgroundColor: '#2563eb'
+    backgroundColor: '#008069'
   },
   primaryButtonText: {
     color: '#ffffff',
-    fontWeight: '700'
+    fontWeight: '800'
   },
   secondaryButton: {
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 8,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e7f6f2',
     borderWidth: 1,
-    borderColor: '#bfdbfe'
+    borderColor: '#b9dfd7'
   },
   secondaryButtonText: {
-    color: '#1d4ed8',
-    fontWeight: '700'
+    color: '#006d5b',
+    fontWeight: '800'
   },
   devCode: {
     color: '#64748b',
@@ -98,6 +124,9 @@ export const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#f8fafc'
   },
+  appDark: {
+    backgroundColor: '#0b141a'
+  },
   header: {
     minHeight: 76,
     paddingHorizontal: 16,
@@ -108,6 +137,12 @@ export const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0'
+  },
+  surfaceDark: {
+    backgroundColor: '#111b21',
+    borderColor: '#1f2c33',
+    borderBottomColor: '#1f2c33',
+    borderTopColor: '#1f2c33'
   },
   headerIdentity: {
     flex: 1,
@@ -156,13 +191,16 @@ export const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: '#f1f5f9'
   },
+  iconButtonDark: {
+    backgroundColor: '#1f2c33'
+  },
   avatar: {
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    backgroundColor: '#e0e7ff',
+    backgroundColor: '#d8f3ec',
     borderWidth: 1,
-    borderColor: '#c7d2fe'
+    borderColor: '#a7e4d8'
   },
   avatarImage: {
     width: '100%',
@@ -173,7 +211,7 @@ export const styles = StyleSheet.create({
     borderColor: '#bbf7d0'
   },
   avatarText: {
-    color: '#1e3a8a',
+    color: '#0f5d55',
     fontSize: 14,
     fontWeight: '800'
   },
@@ -224,6 +262,47 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#dbe4f0'
   },
+  profilePreview: {
+    minHeight: 78,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: '#f7fbfa'
+  },
+  profileMeta: {
+    minHeight: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 4
+  },
+  qrShare: {
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8
+  },
+  qrGrid: {
+    width: 84,
+    height: 84,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    padding: 6,
+    borderRadius: 8,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#dbe4f0'
+  },
+  qrCell: {
+    width: 12,
+    height: 12,
+    borderRadius: 2,
+    backgroundColor: '#dbe4f0'
+  },
+  qrCellFilled: {
+    backgroundColor: '#0f5d55'
+  },
   settingCard: {
     gap: 2,
     padding: 8,
@@ -240,6 +319,14 @@ export const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 4
   },
+  settingOptionRow: {
+    minHeight: 78,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 4
+  },
   settingSwitchIcon: {
     width: 34,
     height: 34,
@@ -252,6 +339,38 @@ export const styles = StyleSheet.create({
     color: '#0f172a',
     fontSize: 15,
     fontWeight: '800'
+  },
+  optionPills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8
+  },
+  optionPill: {
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#d8e3df',
+    backgroundColor: '#ffffff'
+  },
+  optionPillDark: {
+    borderColor: '#2a3942',
+    backgroundColor: '#1f2c33'
+  },
+  optionPillActive: {
+    borderColor: '#008069',
+    backgroundColor: '#008069'
+  },
+  optionPillText: {
+    color: '#334155',
+    fontSize: 12,
+    fontWeight: '800'
+  },
+  optionPillTextActive: {
+    color: '#ffffff'
   },
   infoRow: {
     minHeight: 56,
@@ -343,7 +462,7 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 8,
-    backgroundColor: '#2563eb'
+    backgroundColor: '#008069'
   },
   quickActions: {
     flexDirection: 'row',
@@ -359,11 +478,11 @@ export const styles = StyleSheet.create({
     gap: 8,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    backgroundColor: '#eff6ff'
+    borderColor: '#b9dfd7',
+    backgroundColor: '#e7f6f2'
   },
   actionButtonText: {
-    color: '#1d4ed8',
+    color: '#0f5d55',
     fontWeight: '800'
   },
   groupButton: {
@@ -399,7 +518,10 @@ export const styles = StyleSheet.create({
     backgroundColor: '#f8fafc'
   },
   memberRowSelected: {
-    backgroundColor: '#eff6ff'
+    backgroundColor: '#e7f6f2'
+  },
+  memberRowSelectedDark: {
+    backgroundColor: '#173d39'
   },
   checkBox: {
     width: 22,
@@ -412,8 +534,8 @@ export const styles = StyleSheet.create({
     backgroundColor: '#ffffff'
   },
   checkBoxSelected: {
-    borderColor: '#2563eb',
-    backgroundColor: '#2563eb'
+    borderColor: '#008069',
+    backgroundColor: '#008069'
   },
   memberName: {
     flex: 1,
@@ -441,6 +563,10 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0'
   },
+  rowDark: {
+    backgroundColor: '#111b21',
+    borderColor: '#1f2c33'
+  },
   rowText: {
     flex: 1,
     minWidth: 0,
@@ -454,6 +580,14 @@ export const styles = StyleSheet.create({
   rowSubtitle: {
     color: '#64748b',
     fontSize: 13
+  },
+  rowTime: {
+    minWidth: 54,
+    alignSelf: 'flex-start',
+    textAlign: 'right',
+    color: '#64748b',
+    fontSize: 11,
+    fontWeight: '700'
   },
   chatPane: {
     flex: 1
@@ -494,6 +628,31 @@ export const styles = StyleSheet.create({
     gap: 8,
     backgroundColor: '#f8fafc'
   },
+  wallpaperMint: {
+    backgroundColor: '#d9fdd3'
+  },
+  wallpaperPlain: {
+    backgroundColor: '#f8fafc'
+  },
+  messageListDark: {
+    backgroundColor: '#0b141a'
+  },
+  dateChip: {
+    alignSelf: 'center',
+    marginVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#e7f6f2'
+  },
+  dateChipDark: {
+    backgroundColor: '#1f2c33'
+  },
+  dateChipText: {
+    color: '#0f5d55',
+    fontSize: 12,
+    fontWeight: '800'
+  },
   emptyText: {
     marginTop: 24,
     textAlign: 'center',
@@ -508,10 +667,18 @@ export const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0'
   },
+  bubbleDark: {
+    backgroundColor: '#111b21',
+    borderColor: '#1f2c33'
+  },
   bubbleOwn: {
     alignSelf: 'flex-end',
-    borderColor: '#bfdbfe',
-    backgroundColor: '#eff6ff'
+    borderColor: '#b9dfd7',
+    backgroundColor: '#e7f6f2'
+  },
+  bubbleOwnDark: {
+    borderColor: '#1d635a',
+    backgroundColor: '#173d39'
   },
   messageImage: {
     width: 220,
@@ -550,6 +717,9 @@ export const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: '#f1f5f9'
   },
+  quotedMessageDark: {
+    backgroundColor: '#1f2c33'
+  },
   quotedMessageText: {
     flex: 1,
     minWidth: 0,
@@ -560,6 +730,12 @@ export const styles = StyleSheet.create({
   messageText: {
     color: '#0f172a',
     fontSize: 15
+  },
+  messageTextCompact: {
+    fontSize: 14
+  },
+  messageTextLarge: {
+    fontSize: 17
   },
   messageMeta: {
     alignSelf: 'flex-end',
@@ -663,6 +839,10 @@ export const styles = StyleSheet.create({
     borderColor: '#dbe4f0',
     backgroundColor: '#f8fafc'
   },
+  attachmentPreviewDark: {
+    backgroundColor: '#1f2c33',
+    borderColor: '#2a3942'
+  },
   attachmentPreviewImage: {
     width: '100%',
     height: 72,
@@ -722,6 +902,56 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 8,
-    backgroundColor: '#2563eb'
+    backgroundColor: '#008069'
+  },
+  selectedMembers: {
+    minHeight: 44,
+    maxHeight: 52
+  },
+  selectedMembersContent: {
+    alignItems: 'center',
+    gap: 8
+  },
+  selectedMemberChip: {
+    maxWidth: 160,
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9'
+  },
+  selectedMemberText: {
+    maxWidth: 82,
+    color: '#0f172a',
+    fontSize: 12,
+    fontWeight: '800'
+  },
+  emptyInlineText: {
+    paddingVertical: 10,
+    color: '#64748b',
+    fontSize: 13,
+    fontWeight: '700'
+  },
+  groupActions: {
+    flexDirection: 'row',
+    gap: 8
+  },
+  errorText: {
+    color: '#b42318',
+    fontSize: 13,
+    fontWeight: '800'
+  },
+  inputDark: {
+    color: '#e9edef',
+    backgroundColor: '#1f2c33',
+    borderColor: '#2a3942'
+  },
+  textDark: {
+    color: '#e9edef'
+  },
+  mutedTextDark: {
+    color: '#94a3b8'
   }
 });

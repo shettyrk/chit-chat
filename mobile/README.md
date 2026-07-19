@@ -6,7 +6,6 @@ React Native mobile client for the existing Spring/NATS chat APIs. It runs on iO
 
 The app stores these items in `AsyncStorage`:
 
-- API base URL
 - logged-in session and JWT
 - cached users for the current account
 - cached chats for the current account
@@ -19,7 +18,7 @@ This lets the mobile UI reopen with local data immediately and reduces repeated 
 ```powershell
 cd mobile
 npm install
-npm run start
+npm run start:lan
 ```
 
 Then open with:
@@ -28,9 +27,17 @@ Then open with:
 - iOS simulator on macOS: press `i`
 - physical device: scan the Expo QR code
 
+If the QR code opens Expo Go but the app does not load, try the tunnel mode:
+
+```powershell
+npm run start:tunnel
+```
+
+Expo Go must support this project's Expo SDK. This app targets Expo SDK 54, so use a version of Expo Go that supports SDK 54 before scanning the QR code.
+
 ## API URL
 
-The login screen stores both a REST API server URL and a WebSocket URL.
+The mobile app reads its REST API server URL and WebSocket URL from Expo public environment variables, with local development fallbacks in `src/config.js`. These values are not shown on the login screen.
 
 - Android emulator default: `http://10.0.2.2:8080`
 - iOS simulator default: `http://localhost:8080`
@@ -41,6 +48,15 @@ For the WebSocket URL, the app derives the default from the API URL:
 - Android emulator default: `ws://10.0.2.2:8083/ws/websocket`
 - iOS simulator default: `ws://localhost:8083/ws/websocket`
 - Physical phone example: `ws://192.168.1.20:8083/ws/websocket`
+
+For Expo Go on a physical phone, create `mobile/.env` before starting Expo:
+
+```powershell
+EXPO_PUBLIC_API_BASE_URL=http://192.168.1.20:8080
+EXPO_PUBLIC_WS_URL=ws://192.168.1.20:8083/ws/websocket
+```
+
+Replace `192.168.1.20` with your computer's LAN IP. Restart Expo after changing `.env`.
 
 Your Docker stack should be running from the repo root:
 

@@ -8,9 +8,23 @@ import * as Notifications from 'expo-notifications';
 import { Client } from '@stomp/stompjs';
 import { styles } from '../styles';
 import { absoluteMediaUrl } from '../config';
-import { DEFAULT_NOTIFICATION_SETTINGS, STORAGE_KEYS } from '../constants';
+import { DEFAULT_NOTIFICATION_SETTINGS, DEFAULT_SETTINGS, PROFILE_ABOUT, STORAGE_KEYS } from '../constants';
 import { readJson, writeJson } from '../utils/storage';
-import { chatsKey, contactPhonesFromDeviceContacts, dedupeChats, fileNameFromUrl, messagesKey, parseJson, uploadErrorMessage, upsertMessage, usersKey } from '../utils/chat';
+import {
+  chatsKey,
+  contactPhonesFromDeviceContacts,
+  dayLabel,
+  dedupeChats,
+  fileNameFromUrl,
+  formatTime,
+  messagesKey,
+  messagePreview,
+  parseJson,
+  sortChatsByActivity,
+  uploadErrorMessage,
+  upsertMessage,
+  usersKey
+} from '../utils/chat';
 import { UserAvatar } from '../components/UserAvatar';
 import { SettingSwitch } from '../components/SettingSwitch';
 
@@ -19,6 +33,7 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
   const [chats, setChats] = useState([]);
   const [activeChat, setActiveChat] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [lastMessageByChat, setLastMessageByChat] = useState({});
   const [presenceByUser, setPresenceByUser] = useState({});
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState([]);
@@ -33,22 +48,28 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
   const [groupBuilderOpen, setGroupBuilderOpen] = useState(false);
   const [groupName, setGroupName] = useState('New Group');
   const [selectedMemberIds, setSelectedMemberIds] = useState([]);
+  const [groupQuery, setGroupQuery] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupError, setGroupError] = useState('');
   const [query, setQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chatInfoOpen, setChatInfoOpen] = useState(false);
   const [blockedUserIds, setBlockedUserIds] = useState([]);
-  const [notificationSettings, setNotificationSettings] = useState(DEFAULT_NOTIFICATION_SETTINGS);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [profileForm, setProfileForm] = useState({
     name: session.user.name || '',
-    about: session.user.about || 'Hey there! I am using Chit Chat.',
+    about: session.user.about || PROFILE_ABOUT,
     avatarUrl: session.user.avatarUrl || ''
   });
 
   const activeChatRef = useRef(null);
+  const chatsRef = useRef([]);
   const knownChatIdsRef = useRef(new Set());
+  const lastMessageByChatRef = useRef({});
   const stompRef = useRef(null);
   const typingTimeoutRef = useRef(null);
-  const notificationSettingsRef = useRef(DEFAULT_NOTIFICATION_SETTINGS);
+  const settingsRef = useRef(DEFAULT_SETTINGS);
 
   useEffect(() => {
     activeChatRef.current = activeChat;
@@ -57,24 +78,42 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
   useEffect(() => {
     setProfileForm({
       name: session.user.name || '',
-      about: session.user.about || 'Hey there! I am using Chit Chat.',
+      about: session.user.about || PROFILE_ABOUT,
       avatarUrl: session.user.avatarUrl || ''
     });
   }, [session.user]);
 
   useEffect(() => {
+    chatsRef.current = chats;
     knownChatIdsRef.current = new Set(chats.map((chat) => chat.id));
   }, [chats]);
 
   useEffect(() => {
-    readJson(STORAGE_KEYS.notificationSettings, DEFAULT_NOTIFICATION_SETTINGS)
-      .then((storedSettings) => setNotificationSettings({ ...DEFAULT_NOTIFICATION_SETTINGS, ...storedSettings }));
+    let mounted = true;
+    Promise.all([
+      readJson(STORAGE_KEYS.settings, null),
+      readJson(STORAGE_KEYS.notificationSettings, null)
+    ]).then(([storedSettings, legacyNotifications]) => {
+      if (!mounted) return;
+      const migratedNotifications = legacyNotifications ? {
+        messageNotifications: legacyNotifications.enabled ?? DEFAULT_NOTIFICATION_SETTINGS.enabled,
+        groupNotifications: legacyNotifications.enabled ?? DEFAULT_NOTIFICATION_SETTINGS.enabled,
+        messagePreviews: legacyNotifications.previews ?? DEFAULT_SETTINGS.messagePreviews,
+        sound: legacyNotifications.sound ?? DEFAULT_SETTINGS.sound
+      } : {};
+      setSettings({ ...DEFAULT_SETTINGS, ...migratedNotifications, ...(storedSettings || {}) });
+      setSettingsLoaded(true);
+    });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   useEffect(() => {
-    notificationSettingsRef.current = notificationSettings;
-    writeJson(STORAGE_KEYS.notificationSettings, notificationSettings).catch(() => {});
-  }, [notificationSettings]);
+    settingsRef.current = settings;
+    if (!settingsLoaded) return;
+    writeJson(STORAGE_KEYS.settings, settings).catch(() => {});
+  }, [settings, settingsLoaded]);
 
   const cacheMessages = useCallback((chatId, nextMessages) => {
     writeJson(messagesKey(chatId), nextMessages).catch(() => {});
@@ -87,13 +126,17 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
 
   const updateChats = useCallback((updater) => {
     setChats((current) => {
-      const nextChats = dedupeChats(typeof updater === 'function' ? updater(current) : updater);
+      const nextChats = sortChatsByActivity(
+        typeof updater === 'function' ? updater(current) : updater,
+        lastMessageByChatRef.current
+      );
       writeJson(chatsKey(session.user.id), nextChats).catch(() => {});
       return nextChats;
     });
   }, [session.user.id]);
 
   const markMessagesRead = useCallback((chatId, chatMessages) => {
+    if (!settings.readReceipts) return;
     chatMessages
       .filter((message) => message.senderId !== session.user.id)
       .forEach((message) => {
@@ -103,6 +146,57 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
           status: 'READ'
         }).catch(() => {});
       });
+  }, [api, session.user.id, settings.readReceipts]);
+
+  const updateSetting = useCallback((key, value) => {
+    setSettings((current) => ({ ...current, [key]: value }));
+  }, []);
+
+  const rememberLastMessage = useCallback((message) => {
+    if (!message?.chatId) return;
+    const chatId = Number(message.chatId);
+    const existing = lastMessageByChatRef.current[chatId];
+    const existingTime = new Date(existing?.timestamp || 0).getTime();
+    const messageTime = new Date(message.timestamp || Date.now()).getTime();
+    if (existing && existingTime > messageTime) return;
+    const nextLastMessages = { ...lastMessageByChatRef.current, [chatId]: message };
+    lastMessageByChatRef.current = nextLastMessages;
+    setLastMessageByChat(nextLastMessages);
+    setChats((current) => {
+      const nextChats = sortChatsByActivity(current, nextLastMessages);
+      writeJson(chatsKey(session.user.id), nextChats).catch(() => {});
+      return nextChats;
+    });
+  }, [session.user.id]);
+
+  const hydrateLastMessages = useCallback(async (chatList) => {
+    const latestMessages = await Promise.all(
+      chatList.map((chat) =>
+        api.get(`/api/messages/chats/${chat.id}`)
+          .then(({ data }) => {
+            if (Array.isArray(data)) {
+              writeJson(messagesKey(chat.id), data).catch(() => {});
+              return data[data.length - 1] || null;
+            }
+            return null;
+          })
+          .catch(async () => {
+            const cached = await readJson(messagesKey(chat.id), []);
+            return cached[cached.length - 1] || null;
+          })
+      )
+    );
+    const nextLastMessages = latestMessages.filter(Boolean).reduce((acc, message) => {
+      acc[Number(message.chatId)] = message;
+      return acc;
+    }, { ...lastMessageByChatRef.current });
+    lastMessageByChatRef.current = nextLastMessages;
+    setLastMessageByChat(nextLastMessages);
+    setChats((current) => {
+      const nextChats = sortChatsByActivity(current, nextLastMessages);
+      writeJson(chatsKey(session.user.id), nextChats).catch(() => {});
+      return nextChats;
+    });
   }, [api, session.user.id]);
 
   const requestNotificationPermission = useCallback(async () => {
@@ -123,37 +217,41 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
       }
       if (status !== 'granted') {
         Alert.alert('Notifications disabled', 'Allow notifications in system settings to receive message alerts.');
-        setNotificationSettings((settings) => ({ ...settings, enabled: false }));
         return false;
       }
-      setNotificationSettings((settings) => ({ ...settings, enabled: true }));
       return true;
     } catch {
       Alert.alert('Notifications unavailable', 'This device could not enable notifications right now.');
-      setNotificationSettings((settings) => ({ ...settings, enabled: false }));
       return false;
     }
   }, []);
 
-  const setNotificationsEnabled = useCallback(async (enabled) => {
+  const setNotificationPreference = useCallback(async (key, enabled) => {
     if (enabled) {
-      await requestNotificationPermission();
-    } else {
-      setNotificationSettings((settings) => ({ ...settings, enabled: false }));
+      const allowed = await requestNotificationPermission();
+      if (!allowed) {
+        updateSetting(key, false);
+        return;
+      }
     }
-  }, [requestNotificationPermission]);
+    updateSetting(key, enabled);
+  }, [requestNotificationPermission, updateSetting]);
 
   const notifyIncomingMessage = useCallback((message) => {
-    const settings = notificationSettingsRef.current;
-    if (!settings.enabled || activeChatRef.current?.id === message.chatId) return;
-    const body = settings.previews
-      ? message.content || (message.type === 'IMAGE' ? 'Photo' : 'Attachment')
+    const currentSettings = settingsRef.current;
+    if (activeChatRef.current?.id === message.chatId) return;
+    const chat = chatsRef.current.find((item) => item.id === message.chatId);
+    const groupMessage = chat?.type === 'GROUP';
+    if (groupMessage && !currentSettings.groupNotifications) return;
+    if (!groupMessage && !currentSettings.messageNotifications) return;
+    const body = currentSettings.messagePreviews
+      ? messagePreview(message)
       : 'New message';
     Notifications.scheduleNotificationAsync({
       content: {
-        title: 'New Chit Chat message',
+        title: groupMessage ? 'New Chit Chat group message' : 'New Chit Chat message',
         body,
-        sound: settings.sound ? 'default' : undefined,
+        sound: currentSettings.sound ? 'default' : undefined,
         data: { chatId: message.chatId }
       },
       trigger: null
@@ -165,9 +263,11 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
       readJson(usersKey(session.user.id), []),
       readJson(chatsKey(session.user.id), [])
     ]);
+    const nextChats = sortChatsByActivity(cachedChats, lastMessageByChatRef.current);
     setUsers(cachedUsers);
-    setChats(dedupeChats(cachedChats));
-  }, [session.user.id]);
+    setChats(nextChats);
+    hydrateLastMessages(nextChats).catch(() => {});
+  }, [hydrateLastMessages, session.user.id]);
 
   const upsertUsers = useCallback(async (nextUsers) => {
     const safeUsers = nextUsers.filter((user) => user?.id && user.id !== session.user.id);
@@ -267,10 +367,11 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
         : Array.isArray(savedContacts)
           ? savedContacts
           : await readJson(usersKey(session.user.id), []);
-      const nextChats = dedupeChats(chatResponse.data);
+      const nextChats = sortChatsByActivity(chatResponse.data, lastMessageByChatRef.current);
       setChats(nextChats);
       if (Array.isArray(registeredContacts)) setUsers(otherUsers);
       await writeJson(chatsKey(session.user.id), nextChats);
+      hydrateLastMessages(nextChats).catch(() => {});
       const presenceResponses = await Promise.all(
         otherUsers.map((user) => api.get(`/api/presence/${user.id}`).catch(() => ({ data: { userId: user.id, status: 'OFFLINE' } })))
       );
@@ -280,7 +381,7 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
     } finally {
       setLoading(false);
     }
-  }, [api, refreshBlockedUsers, refreshSavedContacts, scanRegisteredContacts, session.user.id]);
+  }, [api, hydrateLastMessages, refreshBlockedUsers, refreshSavedContacts, scanRegisteredContacts, session.user.id]);
 
   useEffect(() => {
     loadLocalCache().then(sync);
@@ -314,6 +415,7 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
         const incoming = parseJson(frame.body);
         if (!incoming?.id) return;
         const message = { ...incoming, status: incoming.status || 'SENT' };
+        rememberLastMessage(message);
         cacheIncomingMessage(message).catch(() => {});
         if (activeChatRef.current?.id === message.chatId) {
           setMessages((current) => {
@@ -361,7 +463,7 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
       stompRef.current = null;
       client.deactivate();
     };
-  }, [api, cacheIncomingMessage, cacheMessages, markMessagesRead, notifyIncomingMessage, session.token, session.user.id, updateChats, webSocketUrl]);
+  }, [api, cacheIncomingMessage, cacheMessages, markMessagesRead, notifyIncomingMessage, rememberLastMessage, session.token, session.user.id, updateChats, webSocketUrl]);
 
   useEffect(() => {
     if (!activeChat || !socketConnected || !stompRef.current?.connected) return undefined;
@@ -403,10 +505,12 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
     setAttachments([]);
     const cached = await readJson(messagesKey(chat.id), []);
     setMessages(cached);
+    if (cached.length) rememberLastMessage(cached[cached.length - 1]);
     try {
       const { data } = await api.get(`/api/messages/chats/${chat.id}`);
       setMessages(data);
       await writeJson(messagesKey(chat.id), data);
+      if (data.length) rememberLastMessage(data[data.length - 1]);
       markMessagesRead(chat.id, data);
     } catch {
       Alert.alert('Offline cache', 'Could not refresh this conversation.');
@@ -422,29 +526,40 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
   };
 
   const toggleGroupMember = (userId) => {
+    setGroupError('');
     setSelectedMemberIds((current) =>
       current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId]
     );
   };
 
+  const resetGroupBuilder = () => {
+    setGroupName('New Group');
+    setSelectedMemberIds([]);
+    setGroupQuery('');
+    setGroupError('');
+  };
+
   const createGroup = async () => {
+    setGroupError('');
     if (!selectedMemberIds.length) {
-      Alert.alert('Select people', 'Choose at least one person for the group.');
+      setGroupError('Choose at least one person for the group.');
       return;
     }
+    setGroupBusy(true);
     try {
       const { data } = await api.post('/api/chats', {
         type: 'GROUP',
-        name: groupName.trim() || 'New Group',
-        memberIds: [session.user.id, ...selectedMemberIds]
+        name: groupName.trim() || 'New group',
+        memberIds: [...new Set([session.user.id, ...selectedMemberIds])]
       });
       updateChats([data, ...chats]);
       setGroupBuilderOpen(false);
-      setGroupName('New Group');
-      setSelectedMemberIds([]);
+      resetGroupBuilder();
       openChat(data);
-    } catch {
-      Alert.alert('Group failed', 'The group was not created.');
+    } catch (error) {
+      setGroupError(error?.response?.data?.message || 'Group could not be created.');
+    } finally {
+      setGroupBusy(false);
     }
   };
 
@@ -546,7 +661,7 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
       return;
     }
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: true,
       quality: 0.85
     });
@@ -616,6 +731,7 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
           cacheMessages(activeChat.id, nextMessages);
           return nextMessages;
         });
+        rememberLastMessage(sentMessage);
       };
       if (pendingAttachments.length === 0) {
         await sendMessage({ messageContent: pendingText, type: 'TEXT', mediaUrl: null });
@@ -661,9 +777,9 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
       : subtitleForChat(activeChat)
     : '';
   const searchText = query.trim().toLowerCase();
-  const visibleChats = dedupeChats(chats).filter((chat) => {
+  const visibleChats = sortChatsByActivity(chats, lastMessageByChat).filter((chat) => {
     if (!searchText) return true;
-    return `${titleForChat(chat)} ${subtitleForChat(chat)}`.toLowerCase().includes(searchText);
+    return `${titleForChat(chat)} ${subtitleForChat(chat)} ${messagePreview(lastMessageByChat[chat.id])}`.toLowerCase().includes(searchText);
   });
   const visibleUsers = users.filter((user) => {
     if (!searchText) return true;
@@ -682,115 +798,266 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
   const addableContacts = activeChat?.type === 'GROUP'
     ? users.filter((user) => !activeChat.memberIds.includes(user.id))
     : [];
+  const activeMessages = activeChat
+    ? messages.filter((message) => message.chatId === activeChat.id)
+    : [];
+  const groupSearchText = groupQuery.trim().toLowerCase();
+  const selectedGroupUsers = users.filter((user) => selectedMemberIds.includes(user.id));
+  const visibleGroupUsers = users.filter((user) => {
+    if (!groupSearchText) return true;
+    return `${user.name} ${user.phone || ''} ${presenceByUser[user.id] || ''}`.toLowerCase().includes(groupSearchText);
+  });
+  const darkMode = settings.theme === 'dark';
+  const iconColor = darkMode ? '#cbd5e1' : '#334155';
+  const brandColor = darkMode ? '#5eead4' : '#0f5d55';
+  const themedAppStyle = [styles.app, darkMode && styles.appDark];
+  const themedHeaderStyle = [styles.header, darkMode && styles.surfaceDark];
+  const themedSidebarStyle = [styles.sidebar, darkMode && styles.appDark];
+  const themedCardStyle = [styles.settingCard, darkMode && styles.surfaceDark];
+  const themedInputStyle = [styles.input, darkMode && styles.inputDark];
+  const themedTextStyle = [darkMode && styles.textDark];
+  const themedMutedTextStyle = [darkMode && styles.mutedTextDark];
+  const themedRowStyle = [styles.row, darkMode && styles.rowDark];
+  const themedIconButtonStyle = [styles.iconButton, darkMode && styles.iconButtonDark];
+  const themedMessageListStyle = [
+    styles.messageList,
+    settings.wallpaper === 'mint' && styles.wallpaperMint,
+    settings.wallpaper === 'plain' && styles.wallpaperPlain,
+    darkMode && styles.messageListDark
+  ];
+  const messageFontStyle = settings.fontSize === 'compact'
+    ? styles.messageTextCompact
+    : settings.fontSize === 'large'
+      ? styles.messageTextLarge
+      : null;
+  const qrCells = Array.from({ length: 36 }, (_, index) => index);
 
   return (
-    <View style={styles.app}>
-      <View style={styles.header}>
+    <View style={themedAppStyle}>
+      <View style={themedHeaderStyle}>
         <View style={styles.headerIdentity}>
           <UserAvatar label={session.user.name} status="ONLINE" src={session.user.avatarUrl} />
           <View style={styles.headerText}>
-            <Text style={styles.headerTitle} numberOfLines={1}>{session.user.name}</Text>
+            <Text style={[styles.headerTitle, themedTextStyle]} numberOfLines={1}>{session.user.name}</Text>
             <View style={styles.statusLine}>
               <View style={[styles.statusDot, socketConnected && styles.statusDotOnline]} />
-              <Text style={styles.headerSubtitle} numberOfLines={1}>{socketStatus}</Text>
+              <Text style={[styles.headerSubtitle, themedMutedTextStyle]} numberOfLines={1}>{socketStatus}</Text>
             </View>
           </View>
         </View>
         <View style={styles.headerActions}>
-          <Pressable style={styles.iconButton} onPress={() => scanRegisteredContacts({ prompt: true })} disabled={contactSyncing}>
-            {contactSyncing ? <ActivityIndicator size="small" color="#334155" /> : <Feather name="user-plus" size={18} color="#334155" />}
+          <Pressable style={themedIconButtonStyle} onPress={() => scanRegisteredContacts({ prompt: true })} disabled={contactSyncing}>
+            {contactSyncing ? <ActivityIndicator size="small" color={iconColor} /> : <Feather name="user-plus" size={18} color={iconColor} />}
           </Pressable>
-          <Pressable style={styles.iconButton} onPress={sync} disabled={loading}>
-            {loading ? <ActivityIndicator size="small" color="#334155" /> : <Feather name="refresh-cw" size={18} color="#334155" />}
+          <Pressable style={themedIconButtonStyle} onPress={sync} disabled={loading}>
+            {loading ? <ActivityIndicator size="small" color={iconColor} /> : <Feather name="refresh-cw" size={18} color={iconColor} />}
           </Pressable>
-          <Pressable style={styles.iconButton} onPress={() => {
+          <Pressable style={themedIconButtonStyle} onPress={() => {
             setActiveChat(null);
             setSettingsOpen(true);
           }}>
-            <Feather name="settings" size={18} color="#334155" />
+            <Feather name="settings" size={18} color={iconColor} />
           </Pressable>
-          <Pressable style={styles.iconButton} onPress={onLogout}>
-            <Feather name="log-out" size={18} color="#334155" />
+          <Pressable style={themedIconButtonStyle} onPress={onLogout}>
+            <Feather name="log-out" size={18} color={iconColor} />
           </Pressable>
         </View>
       </View>
 
       {settingsOpen ? (
-        <ScrollView style={styles.sidebar} contentContainerStyle={styles.sidebarContent}>
+        <ScrollView style={themedSidebarStyle} contentContainerStyle={styles.sidebarContent}>
           <View style={styles.settingsHeader}>
             <Pressable style={styles.backButton} onPress={() => setSettingsOpen(false)}>
-              <Feather name="chevron-left" size={24} color="#0f5d55" />
+              <Feather name="chevron-left" size={24} color={brandColor} />
             </Pressable>
-            <Text style={styles.settingsTitle}>Settings</Text>
+            <Text style={[styles.settingsTitle, themedTextStyle]}>Settings</Text>
           </View>
 
-          <View style={styles.mobileProfileCard}>
+          <View style={[styles.mobileProfileCard, darkMode && styles.surfaceDark]}>
             <UserAvatar label={session.user.name} status="ONLINE" size={54} src={session.user.avatarUrl} />
             <View style={styles.rowText}>
-              <Text style={styles.rowTitle} numberOfLines={1}>{session.user.name}</Text>
-              <Text style={styles.rowSubtitle} numberOfLines={1}>{session.user.phone}</Text>
+              <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{session.user.name}</Text>
+              <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{session.user.phone}</Text>
             </View>
           </View>
 
-          <Text style={styles.sectionTitle}>Profile</Text>
-          <View style={styles.settingCard}>
+          <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Profile</Text>
+          <View style={themedCardStyle}>
+            <View style={styles.profilePreview}>
+              <UserAvatar label={profileForm.name} status="ONLINE" size={58} src={profileForm.avatarUrl} />
+              <View style={styles.rowText}>
+                <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{profileForm.name || 'Your name'}</Text>
+                <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={2}>{profileForm.about || PROFILE_ABOUT}</Text>
+              </View>
+            </View>
             <TextInput
-              style={styles.input}
+              style={themedInputStyle}
               value={profileForm.name}
               onChangeText={(value) => setProfileForm((current) => ({ ...current, name: value }))}
               placeholder="Display name"
+              placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'}
             />
             <TextInput
-              style={styles.input}
+              style={themedInputStyle}
               value={profileForm.about}
               onChangeText={(value) => setProfileForm((current) => ({ ...current, about: value }))}
               placeholder="About"
+              placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'}
               multiline
             />
             <TextInput
-              style={styles.input}
+              style={themedInputStyle}
               value={profileForm.avatarUrl}
               onChangeText={(value) => setProfileForm((current) => ({ ...current, avatarUrl: value }))}
               autoCapitalize="none"
               placeholder="Profile photo URL"
+              placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'}
             />
+            <View style={styles.profileMeta}>
+              <Feather name="phone" size={17} color={brandColor} />
+              <View style={styles.rowText}>
+                <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{session.user.phone}</Text>
+                <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{session.user.phoneVerified ? 'Phone verified' : 'Phone not verified'}</Text>
+              </View>
+            </View>
+            <View style={styles.qrShare}>
+              <View style={styles.qrGrid}>
+                {qrCells.map((cell) => (
+                  <View key={cell} style={[styles.qrCell, (cell * 7 + 3) % 5 < 2 && styles.qrCellFilled]} />
+                ))}
+              </View>
+              <Text style={[styles.rowSubtitle, themedMutedTextStyle]}>Profile share code</Text>
+            </View>
             <Pressable style={styles.primaryButton} onPress={saveProfile}>
               <Text style={styles.primaryButtonText}>Save profile</Text>
             </Pressable>
           </View>
 
-          <Text style={styles.sectionTitle}>Notifications</Text>
-          <View style={styles.settingCard}>
-            <SettingSwitch
-              icon="bell"
-              title="Push notifications"
-              detail="Show message alerts on this device"
-              value={notificationSettings.enabled}
-              onValueChange={setNotificationsEnabled}
+          <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Privacy</Text>
+          <View style={themedCardStyle}>
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon="shield"
+              title="Last seen and online"
+              value={settings.lastSeen}
+              options={VISIBILITY_OPTIONS}
+              onChange={(value) => updateSetting('lastSeen', value)}
+            />
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon="camera"
+              title="Profile photo"
+              value={settings.profilePhoto}
+              options={VISIBILITY_OPTIONS}
+              onChange={(value) => updateSetting('profilePhoto', value)}
+            />
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon="user"
+              title="About"
+              value={settings.aboutVisibility}
+              options={VISIBILITY_OPTIONS}
+              onChange={(value) => updateSetting('aboutVisibility', value)}
             />
             <SettingSwitch
+              darkMode={darkMode}
+              icon="check-circle"
+              title="Read receipts"
+              detail="Show read status when messages are read"
+              value={settings.readReceipts}
+              onValueChange={(value) => updateSetting('readReceipts', value)}
+            />
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon="users"
+              title="Group invites"
+              value={settings.groupInvites}
+              options={VISIBILITY_OPTIONS}
+              onChange={(value) => updateSetting('groupInvites', value)}
+            />
+            <SettingSwitch
+              darkMode={darkMode}
+              icon="lock"
+              title="App lock"
+              detail="Require device lock before opening chats"
+              value={settings.appLock}
+              onValueChange={(value) => updateSetting('appLock', value)}
+            />
+          </View>
+
+          <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Chats</Text>
+          <View style={themedCardStyle}>
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon={settings.theme === 'dark' ? 'moon' : 'sun'}
+              title="Theme"
+              value={settings.theme}
+              options={THEME_OPTIONS}
+              onChange={(value) => updateSetting('theme', value)}
+            />
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon="image"
+              title="Chat wallpaper"
+              value={settings.wallpaper}
+              options={WALLPAPER_OPTIONS}
+              onChange={(value) => updateSetting('wallpaper', value)}
+            />
+            <SettingOptionRow
+              darkMode={darkMode}
+              icon="message-circle"
+              title="Font size"
+              value={settings.fontSize}
+              options={FONT_OPTIONS}
+              onChange={(value) => updateSetting('fontSize', value)}
+            />
+            <SettingSwitch
+              darkMode={darkMode}
+              icon="send"
+              title="Enter to send"
+              detail="Persist the desktop typing preference"
+              value={settings.enterToSend}
+              onValueChange={(value) => updateSetting('enterToSend', value)}
+            />
+          </View>
+
+          <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Notifications</Text>
+          <View style={themedCardStyle}>
+            <SettingSwitch
+              darkMode={darkMode}
+              icon="bell"
+              title="Message notifications"
+              detail="Notify for private chats"
+              value={settings.messageNotifications}
+              onValueChange={(value) => setNotificationPreference('messageNotifications', value)}
+            />
+            <SettingSwitch
+              darkMode={darkMode}
+              icon="users"
+              title="Group notifications"
+              detail="Notify for group messages"
+              value={settings.groupNotifications}
+              onValueChange={(value) => setNotificationPreference('groupNotifications', value)}
+            />
+            <SettingSwitch
+              darkMode={darkMode}
               icon="message-square"
               title="Message previews"
               detail="Show message text in notifications"
-              value={notificationSettings.previews}
-              onValueChange={(value) => setNotificationSettings((settings) => ({ ...settings, previews: value }))}
+              value={settings.messagePreviews}
+              onValueChange={(value) => updateSetting('messagePreviews', value)}
             />
             <SettingSwitch
+              darkMode={darkMode}
               icon="volume-2"
-              title="Notification sound"
+              title="Sound"
               detail="Play the default device sound"
-              value={notificationSettings.sound}
-              onValueChange={(value) => setNotificationSettings((settings) => ({ ...settings, sound: value }))}
+              value={settings.sound}
+              onValueChange={(value) => updateSetting('sound', value)}
             />
           </View>
 
-          <Text style={styles.sectionTitle}>Privacy</Text>
-          <View style={styles.settingCard}>
-            <SettingSwitch icon="check-circle" title="Read receipts" detail="Send read status when opening chats" value />
-            <SettingSwitch icon="lock" title="App lock" detail="Use the device lock before opening chats" value={false} />
-          </View>
-
-          <Text style={styles.settingsHint}>
+          <Text style={[styles.settingsHint, themedMutedTextStyle]}>
             Remote push delivery still needs a backend device-token registration and Expo/APNs/FCM sender. This screen enables device notification permission and local alerts while the app receives live messages.
           </Text>
 
@@ -799,19 +1066,19 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
           </Pressable>
         </ScrollView>
       ) : activeChat && chatInfoOpen ? (
-        <ScrollView style={styles.sidebar} contentContainerStyle={styles.sidebarContent}>
+        <ScrollView style={themedSidebarStyle} contentContainerStyle={styles.sidebarContent}>
           <View style={styles.settingsHeader}>
             <Pressable style={styles.backButton} onPress={() => setChatInfoOpen(false)}>
-              <Feather name="chevron-left" size={24} color="#0f5d55" />
+              <Feather name="chevron-left" size={24} color={brandColor} />
             </Pressable>
-            <Text style={styles.settingsTitle}>{activeChat.type === 'GROUP' ? 'Group details' : 'Contact details'}</Text>
+            <Text style={[styles.settingsTitle, themedTextStyle]}>{activeChat.type === 'GROUP' ? 'Group details' : 'Contact details'}</Text>
           </View>
 
-          <View style={styles.mobileProfileCard}>
+          <View style={[styles.mobileProfileCard, darkMode && styles.surfaceDark]}>
             <UserAvatar label={titleForChat(activeChat)} status={activeChatGroup ? null : activeSubtitle} group={activeChatGroup} size={54} src={activeChatGroup ? null : activeOtherUser?.avatarUrl} />
             <View style={styles.rowText}>
-              <Text style={styles.rowTitle} numberOfLines={1}>{titleForChat(activeChat)}</Text>
-              <Text style={styles.rowSubtitle} numberOfLines={2}>
+              <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{titleForChat(activeChat)}</Text>
+              <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={2}>
                 {activeChat.type === 'GROUP'
                   ? `${activeChat.memberIds.length} members - ${effectiveAdminIds.length} admin${effectiveAdminIds.length === 1 ? '' : 's'}`
                   : activeOtherUser?.about || 'Saved contact profile'}
@@ -821,31 +1088,31 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
 
           {activeChat.type === 'PRIVATE' && activeOtherUserId && (
             <>
-              <Text style={styles.sectionTitle}>Profile</Text>
-              <View style={styles.settingCard}>
+              <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Profile</Text>
+              <View style={themedCardStyle}>
                 <View style={styles.infoRow}>
-                  <Feather name="phone" size={18} color="#0f5d55" />
+                  <Feather name="phone" size={18} color={brandColor} />
                   <View style={styles.rowText}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>{activeOtherUser?.phone || 'Phone hidden'}</Text>
-                    <Text style={styles.rowSubtitle} numberOfLines={1}>{presenceByUser[activeOtherUserId] || 'OFFLINE'}</Text>
+                    <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{activeOtherUser?.phone || 'Phone hidden'}</Text>
+                    <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{presenceByUser[activeOtherUserId] || 'OFFLINE'}</Text>
                   </View>
                 </View>
               </View>
-              <Text style={styles.sectionTitle}>Safety</Text>
-              <View style={styles.settingCard}>
+              <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Safety</Text>
+              <View style={themedCardStyle}>
                 <Pressable style={styles.actionRow} onPress={() => activeBlocked ? unblockUser(activeOtherUserId) : blockUser(activeOtherUserId)}>
                   <Feather name="slash" size={18} color="#b42318" />
                   <View style={styles.rowText}>
-                    <Text style={styles.rowTitle}>{activeBlocked ? 'Unblock contact' : 'Block contact'}</Text>
-                    <Text style={styles.rowSubtitle}>{activeBlocked ? 'Allow messages again' : 'Stop private messages'}</Text>
+                    <Text style={[styles.rowTitle, themedTextStyle]}>{activeBlocked ? 'Unblock contact' : 'Block contact'}</Text>
+                    <Text style={[styles.rowSubtitle, themedMutedTextStyle]}>{activeBlocked ? 'Allow messages again' : 'Stop private messages'}</Text>
                   </View>
                   <Feather name="chevron-right" size={18} color="#94a3b8" />
                 </Pressable>
                 <Pressable style={styles.actionRow} onPress={() => reportUser(activeOtherUserId)}>
                   <Feather name="flag" size={18} color="#b42318" />
                   <View style={styles.rowText}>
-                    <Text style={styles.rowTitle}>Report contact</Text>
-                    <Text style={styles.rowSubtitle}>Send a safety report</Text>
+                    <Text style={[styles.rowTitle, themedTextStyle]}>Report contact</Text>
+                    <Text style={[styles.rowSubtitle, themedMutedTextStyle]}>Send a safety report</Text>
                   </View>
                   <Feather name="chevron-right" size={18} color="#94a3b8" />
                 </Pressable>
@@ -855,25 +1122,25 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
 
           {activeChat.type === 'GROUP' && (
             <>
-              <Text style={styles.sectionTitle}>Members</Text>
+              <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Members</Text>
               {activeChat.memberIds.map((memberId) => {
                 const member = users.find((user) => user.id === memberId);
                 const isSelf = memberId === session.user.id;
                 const isAdmin = effectiveAdminIds.includes(memberId);
                 const name = isSelf ? 'You' : member?.name || `Member #${memberId}`;
                 return (
-                  <View key={memberId} style={styles.row}>
+                  <View key={memberId} style={themedRowStyle}>
                     <UserAvatar label={name} status={!isSelf && member ? presenceByUser[memberId] || 'OFFLINE' : null} size={42} src={member?.avatarUrl} />
                     <View style={styles.rowText}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>{name}</Text>
-                      <Text style={styles.rowSubtitle} numberOfLines={1}>{isAdmin ? 'Admin' : member?.phone || 'Member'}</Text>
+                      <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{name}</Text>
+                      <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{isAdmin ? 'Admin' : member?.phone || 'Member'}</Text>
                     </View>
                     {currentUserIsGroupAdmin && !isSelf && (
                       <View style={styles.memberActions}>
-                        <Pressable style={styles.smallIconButton} onPress={() => isAdmin ? demoteGroupAdmin(memberId) : promoteGroupAdmin(memberId)}>
-                          <Feather name={isAdmin ? 'user-minus' : 'award'} size={16} color="#2563eb" />
+                        <Pressable style={[styles.smallIconButton, darkMode && styles.iconButtonDark]} onPress={() => isAdmin ? demoteGroupAdmin(memberId) : promoteGroupAdmin(memberId)}>
+                          <Feather name={isAdmin ? 'user-minus' : 'award'} size={16} color={brandColor} />
                         </Pressable>
-                        <Pressable style={styles.smallIconButton} onPress={() => removeGroupMember(memberId)}>
+                        <Pressable style={[styles.smallIconButton, darkMode && styles.iconButtonDark]} onPress={() => removeGroupMember(memberId)}>
                           <Feather name="trash-2" size={16} color="#b42318" />
                         </Pressable>
                       </View>
@@ -884,16 +1151,16 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
 
               {currentUserIsGroupAdmin && (
                 <>
-                  <Text style={styles.sectionTitle}>Add saved contacts</Text>
-                  {addableContacts.length === 0 && <Text style={styles.emptyText}>No saved contacts available to add</Text>}
+                  <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Add saved contacts</Text>
+                  {addableContacts.length === 0 && <Text style={[styles.emptyText, themedMutedTextStyle]}>No saved contacts available to add</Text>}
                   {addableContacts.map((user) => (
-                    <Pressable key={user.id} style={styles.row} onPress={() => addGroupMember(user.id)}>
+                    <Pressable key={user.id} style={themedRowStyle} onPress={() => addGroupMember(user.id)}>
                       <UserAvatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} size={42} src={user.avatarUrl} />
                       <View style={styles.rowText}>
-                        <Text style={styles.rowTitle} numberOfLines={1}>{user.name}</Text>
-                        <Text style={styles.rowSubtitle} numberOfLines={1}>{user.phone}</Text>
+                        <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{user.name}</Text>
+                        <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{user.phone}</Text>
                       </View>
-                      <Feather name="user-plus" size={18} color="#2563eb" />
+                      <Feather name="user-plus" size={18} color={brandColor} />
                     </Pressable>
                   ))}
                 </>
@@ -906,59 +1173,69 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
           )}
         </ScrollView>
       ) : activeChat ? (
-        <View style={styles.chatPane}>
-          <View style={styles.chatHeader}>
+        <View style={[styles.chatPane, darkMode && styles.appDark]}>
+          <View style={[styles.chatHeader, darkMode && styles.surfaceDark]}>
             <Pressable style={styles.backButton} onPress={() => setActiveChat(null)}>
-              <Feather name="chevron-left" size={24} color="#2563eb" />
+              <Feather name="chevron-left" size={24} color={brandColor} />
             </Pressable>
             <UserAvatar label={titleForChat(activeChat)} status={activeChatGroup ? null : activeSubtitle} group={activeChatGroup} size={42} src={activeChatGroup ? null : activeOtherUser?.avatarUrl} />
             <View style={styles.chatHeaderText}>
-              <Text style={styles.chatTitle} numberOfLines={1}>{titleForChat(activeChat)}</Text>
-              <Text style={styles.chatSubtitle} numberOfLines={1}>{activeSubtitle}</Text>
+              <Text style={[styles.chatTitle, themedTextStyle]} numberOfLines={1}>{titleForChat(activeChat)}</Text>
+              <Text style={[styles.chatSubtitle, themedMutedTextStyle]} numberOfLines={1}>{activeSubtitle}</Text>
             </View>
-            <Pressable style={styles.iconButton} onPress={() => setChatInfoOpen(true)}>
-              <Feather name="info" size={18} color="#334155" />
+            <Pressable style={themedIconButtonStyle} onPress={() => setChatInfoOpen(true)}>
+              <Feather name="info" size={18} color={iconColor} />
             </Pressable>
           </View>
           <FlatList
-            data={messages.filter((message) => message.chatId === activeChat.id)}
-            keyExtractor={(item) => item.id}
-            contentContainerStyle={styles.messageList}
+            data={activeMessages}
+            keyExtractor={(item) => String(item.id)}
+            contentContainerStyle={themedMessageListStyle}
             keyboardShouldPersistTaps="handled"
-            ListEmptyComponent={<Text style={styles.emptyText}>No messages yet</Text>}
-            renderItem={({ item }) => {
+            ListEmptyComponent={<Text style={[styles.emptyText, themedMutedTextStyle]}>No messages yet</Text>}
+            renderItem={({ item, index }) => {
               const own = item.senderId === session.user.id;
+              const currentDay = dayLabel(item.timestamp);
+              const previousDay = activeMessages[index - 1] ? dayLabel(activeMessages[index - 1].timestamp) : '';
+              const showDay = currentDay !== previousDay;
               const imageUrl = item.type === 'IMAGE' ? absoluteMediaUrl(apiBaseUrl, item.mediaUrl) : null;
               const fileUrl = item.type === 'FILE' ? absoluteMediaUrl(apiBaseUrl, item.mediaUrl) : null;
               return (
-                <View style={[styles.bubble, own && styles.bubbleOwn]}>
-                  {Boolean(item.replyPreview) && (
-                    <Pressable style={styles.quotedMessage} onPress={() => setReplyTo(item)}>
-                      <Feather name="corner-up-left" size={13} color="#0f5d55" />
-                      <Text style={styles.quotedMessageText} numberOfLines={1}>{item.replyPreview}</Text>
-                    </Pressable>
+                <React.Fragment>
+                  {showDay && (
+                    <View style={[styles.dateChip, darkMode && styles.dateChipDark]}>
+                      <Text style={[styles.dateChipText, darkMode && styles.textDark]}>{currentDay}</Text>
+                    </View>
                   )}
-                  {imageUrl && (
-                    <NativeImage
-                      style={styles.messageImage}
-                      source={{ uri: imageUrl, headers: { Authorization: `Bearer ${session.token}` } }}
-                    />
-                  )}
-                  {fileUrl && (
-                    <Pressable style={styles.fileLink} onPress={() => Linking.openURL(fileUrl).catch(() => Alert.alert('Open failed', 'Could not open this file.'))}>
-                      <Feather name="paperclip" size={15} color="#0369a1" />
-                      <Text style={styles.fileLinkText} numberOfLines={1}>{fileNameFromUrl(item.mediaUrl)}</Text>
-                    </Pressable>
-                  )}
-                  {Boolean(item.content) && <Text style={styles.messageText}>{item.content}</Text>}
-                  <View style={styles.messageMeta}>
-                    <Pressable style={styles.inlineReplyButton} onPress={() => setReplyTo(item)}>
-                      <Feather name="corner-up-left" size={13} color="#64748b" />
-                    </Pressable>
-                    <Text style={styles.messageTime}>{new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
-                    {own && <Text style={styles.messageStatus}>{item.status === 'READ' ? 'Read' : 'Sent'}</Text>}
+                  <View style={[styles.bubble, darkMode && styles.bubbleDark, own && styles.bubbleOwn, own && darkMode && styles.bubbleOwnDark]}>
+                    {Boolean(item.replyPreview) && (
+                      <Pressable style={[styles.quotedMessage, darkMode && styles.quotedMessageDark]} onPress={() => setReplyTo(item)}>
+                        <Feather name="corner-up-left" size={13} color={brandColor} />
+                        <Text style={[styles.quotedMessageText, themedMutedTextStyle]} numberOfLines={1}>{item.replyPreview}</Text>
+                      </Pressable>
+                    )}
+                    {imageUrl && (
+                      <NativeImage
+                        style={styles.messageImage}
+                        source={{ uri: imageUrl, headers: { Authorization: `Bearer ${session.token}` } }}
+                      />
+                    )}
+                    {fileUrl && (
+                      <Pressable style={styles.fileLink} onPress={() => Linking.openURL(fileUrl).catch(() => Alert.alert('Open failed', 'Could not open this file.'))}>
+                        <Feather name="paperclip" size={15} color="#0369a1" />
+                        <Text style={styles.fileLinkText} numberOfLines={1}>{fileNameFromUrl(item.mediaUrl)}</Text>
+                      </Pressable>
+                    )}
+                    {Boolean(item.content) && <Text style={[styles.messageText, messageFontStyle, themedTextStyle]}>{item.content}</Text>}
+                    <View style={styles.messageMeta}>
+                      <Pressable style={styles.inlineReplyButton} onPress={() => setReplyTo(item)}>
+                        <Feather name="corner-up-left" size={13} color={darkMode ? '#94a3b8' : '#64748b'} />
+                      </Pressable>
+                      <Text style={[styles.messageTime, themedMutedTextStyle]}>{formatTime(item.timestamp)}</Text>
+                      {own && settings.readReceipts && <Text style={[styles.messageStatus, themedMutedTextStyle]}>{item.status === 'READ' ? 'Read' : 'Sent'}</Text>}
+                    </View>
                   </View>
-                </View>
+                </React.Fragment>
               );
             }}
           />
@@ -967,45 +1244,49 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
               <Text style={styles.composerNotice}>This contact is blocked. Unblock them from chat details to send messages.</Text>
             )}
             {replyTo && (
-              <View style={styles.replyDraft}>
-                <Feather name="corner-up-left" size={16} color="#0f5d55" />
-                <Text style={styles.replyDraftText} numberOfLines={1}>{replyTo.content || (replyTo.type === 'IMAGE' ? 'Photo' : 'Attachment')}</Text>
-                <Pressable style={styles.clearAttachmentButton} onPress={() => setReplyTo(null)}>
-                  <Feather name="x" size={18} color="#334155" />
+              <View style={[styles.replyDraft, darkMode && styles.surfaceDark]}>
+                <Feather name="corner-up-left" size={16} color={brandColor} />
+                <Text style={[styles.replyDraftText, themedTextStyle]} numberOfLines={1}>{replyTo.content || messagePreview(replyTo)}</Text>
+                <Pressable style={[styles.clearAttachmentButton, darkMode && styles.iconButtonDark]} onPress={() => setReplyTo(null)}>
+                  <Feather name="x" size={18} color={iconColor} />
                 </Pressable>
               </View>
             )}
             {attachments.length > 0 && (
-              <ScrollView horizontal style={styles.attachmentPreviewStrip} contentContainerStyle={styles.attachmentPreviewContent}>
+              <ScrollView horizontal style={[styles.attachmentPreviewStrip, darkMode && styles.surfaceDark]} contentContainerStyle={styles.attachmentPreviewContent}>
                 {attachments.map((item, index) => (
-                  <View key={`${item.uri}-${index}`} style={styles.attachmentPreview}>
+                  <View key={`${item.uri}-${index}`} style={[styles.attachmentPreview, darkMode && styles.attachmentPreviewDark]}>
                     {item.type?.startsWith('image/') ? (
                       <NativeImage style={styles.attachmentPreviewImage} source={{ uri: item.uri }} />
                     ) : (
-                      <Feather name="paperclip" size={22} color="#0f5d55" />
+                      <Feather name="paperclip" size={22} color={brandColor} />
                     )}
-                    <Text style={styles.attachmentPreviewText} numberOfLines={1}>{item.name}</Text>
-                    <Pressable style={styles.attachmentPreviewRemove} onPress={() => removeAttachment(index)}>
-                      <Feather name="x" size={14} color="#334155" />
+                    <Text style={[styles.attachmentPreviewText, themedMutedTextStyle]} numberOfLines={1}>{item.name}</Text>
+                    <Pressable style={[styles.attachmentPreviewRemove, darkMode && styles.iconButtonDark]} onPress={() => removeAttachment(index)}>
+                      <Feather name="x" size={14} color={iconColor} />
                     </Pressable>
                   </View>
                 ))}
               </ScrollView>
             )}
-            <View style={styles.composer}>
-              <Pressable style={styles.toolButton} onPress={pickImage} disabled={activeBlocked}>
-                <Feather name="image" size={19} color="#334155" />
+            <View style={[styles.composer, darkMode && styles.surfaceDark]}>
+              <Pressable style={[styles.toolButton, darkMode && styles.iconButtonDark]} onPress={() => setText((current) => `${current}:)`)} disabled={activeBlocked}>
+                <Feather name="smile" size={19} color={iconColor} />
               </Pressable>
-              <Pressable style={styles.toolButton} onPress={pickFile} disabled={activeBlocked}>
-                <Feather name="paperclip" size={19} color="#334155" />
+              <Pressable style={[styles.toolButton, darkMode && styles.iconButtonDark]} onPress={pickImage} disabled={activeBlocked}>
+                <Feather name="image" size={19} color={iconColor} />
+              </Pressable>
+              <Pressable style={[styles.toolButton, darkMode && styles.iconButtonDark]} onPress={pickFile} disabled={activeBlocked}>
+                <Feather name="paperclip" size={19} color={iconColor} />
               </Pressable>
               <TextInput
-                style={styles.messageInput}
+                style={[styles.messageInput, darkMode && styles.inputDark, messageFontStyle]}
                 value={text}
                 onBlur={() => sendTyping(false)}
                 onChangeText={setText}
                 onFocus={() => sendTyping(true)}
                 placeholder={activeBlocked ? 'Unblock to send messages' : attachments.length ? 'Add a caption' : 'Message'}
+                placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'}
                 editable={!activeBlocked}
                 multiline
               />
@@ -1016,20 +1297,20 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
           </KeyboardAvoidingView>
         </View>
       ) : (
-        <ScrollView style={styles.sidebar} contentContainerStyle={styles.sidebarContent}>
-          <View style={styles.searchBox}>
-            <Feather name="search" size={17} color="#64748b" />
-            <TextInput style={styles.searchInput} value={query} onChangeText={setQuery} placeholder="Search chats or contacts" placeholderTextColor="#94a3b8" />
+        <ScrollView style={themedSidebarStyle} contentContainerStyle={styles.sidebarContent}>
+          <View style={[styles.searchBox, darkMode && styles.inputDark]}>
+            <Feather name="search" size={17} color={darkMode ? '#94a3b8' : '#64748b'} />
+            <TextInput style={[styles.searchInput, themedTextStyle]} value={query} onChangeText={setQuery} placeholder="Search chats or contacts" placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'} />
           </View>
 
           <View style={styles.contactSaveBox}>
             <TextInput
-              style={styles.contactInput}
+              style={[styles.contactInput, darkMode && styles.inputDark]}
               value={contactPhone}
               onChangeText={setContactPhone}
               keyboardType="phone-pad"
               placeholder="Save contact by phone"
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'}
             />
             <Pressable style={styles.contactSaveButton} onPress={() => saveContactByPhone(contactPhone)}>
               <Feather name="user-plus" size={17} color="#ffffff" />
@@ -1038,65 +1319,159 @@ export function ChatApp({ api, apiBaseUrl, webSocketUrl, session, onLogout, onSe
 
           <View style={styles.quickActions}>
             <Pressable style={[styles.actionButton, contactSyncing && styles.buttonDisabled]} onPress={() => scanRegisteredContacts({ prompt: true })} disabled={contactSyncing}>
-              {contactSyncing ? <ActivityIndicator size="small" color="#2563eb" /> : <Feather name="user-plus" size={17} color="#2563eb" />}
+              {contactSyncing ? <ActivityIndicator size="small" color={brandColor} /> : <Feather name="user-plus" size={17} color={brandColor} />}
               <Text style={styles.actionButtonText}>{contactSyncing ? 'Scanning' : 'Scan contacts'}</Text>
             </Pressable>
 
             <Pressable style={styles.actionButton} onPress={() => setGroupBuilderOpen((open) => !open)}>
-              <Feather name="users" size={17} color="#2563eb" />
+              <Feather name="users" size={17} color={brandColor} />
               <Text style={styles.actionButtonText}>New group</Text>
             </Pressable>
           </View>
 
           {groupBuilderOpen && (
-            <View style={styles.groupPanel}>
-              <TextInput style={styles.input} value={groupName} onChangeText={setGroupName} placeholder="Group name" />
-              {users.map((user) => {
+            <View style={[styles.groupPanel, darkMode && styles.surfaceDark]}>
+              <Text style={[styles.settingsTitle, themedTextStyle]}>New group</Text>
+              <Text style={[styles.rowSubtitle, themedMutedTextStyle]}>{selectedGroupUsers.length} contact{selectedGroupUsers.length === 1 ? '' : 's'} selected</Text>
+              <TextInput
+                style={themedInputStyle}
+                value={groupName}
+                onChangeText={setGroupName}
+                placeholder="Group name"
+                placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'}
+              />
+              <ScrollView horizontal style={styles.selectedMembers} contentContainerStyle={styles.selectedMembersContent}>
+                {selectedGroupUsers.length === 0 ? (
+                  <Text style={[styles.emptyInlineText, themedMutedTextStyle]}>No members selected</Text>
+                ) : selectedGroupUsers.map((user) => (
+                  <Pressable key={user.id} style={[styles.selectedMemberChip, darkMode && styles.iconButtonDark]} onPress={() => toggleGroupMember(user.id)}>
+                    <UserAvatar label={user.name} size={28} src={user.avatarUrl} />
+                    <Text style={[styles.selectedMemberText, themedTextStyle]} numberOfLines={1}>{user.name}</Text>
+                    <Feather name="x" size={14} color={iconColor} />
+                  </Pressable>
+                ))}
+              </ScrollView>
+              <View style={[styles.searchBox, darkMode && styles.inputDark]}>
+                <Feather name="search" size={17} color={darkMode ? '#94a3b8' : '#64748b'} />
+                <TextInput style={[styles.searchInput, themedTextStyle]} value={groupQuery} onChangeText={setGroupQuery} placeholder="Search saved contacts" placeholderTextColor={darkMode ? '#94a3b8' : '#64748b'} />
+              </View>
+              {users.length === 0 && <Text style={[styles.emptyText, themedMutedTextStyle]}>Save contacts before creating a group</Text>}
+              {users.length > 0 && visibleGroupUsers.length === 0 && <Text style={[styles.emptyText, themedMutedTextStyle]}>No matching saved contacts</Text>}
+              {visibleGroupUsers.map((user) => {
                 const selected = selectedMemberIds.includes(user.id);
                 return (
-                  <Pressable key={user.id} style={[styles.memberRow, selected && styles.memberRowSelected]} onPress={() => toggleGroupMember(user.id)}>
+                  <Pressable key={user.id} style={[styles.memberRow, darkMode && styles.rowDark, selected && styles.memberRowSelected, selected && darkMode && styles.memberRowSelectedDark]} onPress={() => toggleGroupMember(user.id)}>
                     <View style={[styles.checkBox, selected && styles.checkBoxSelected]}>
                       {selected && <Feather name="check" size={14} color="#ffffff" />}
                     </View>
-                    <Text style={styles.memberName} numberOfLines={1}>{user.name}</Text>
+                    <View style={styles.rowText}>
+                      <Text style={[styles.memberName, themedTextStyle]} numberOfLines={1}>{user.name}</Text>
+                      <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{presenceByUser[user.id] || 'OFFLINE'}</Text>
+                    </View>
                   </Pressable>
                 );
               })}
-              <Pressable style={styles.primaryButton} onPress={createGroup}>
-                <Text style={styles.primaryButtonText}>Create group</Text>
-              </Pressable>
+              {groupError ? <Text style={styles.errorText}>{groupError}</Text> : null}
+              <View style={styles.groupActions}>
+                <Pressable style={styles.secondaryButton} onPress={() => {
+                  setGroupBuilderOpen(false);
+                  resetGroupBuilder();
+                }}>
+                  <Text style={styles.secondaryButtonText}>Cancel</Text>
+                </Pressable>
+                <Pressable style={[styles.primaryButton, (groupBusy || selectedMemberIds.length === 0) && styles.buttonDisabled]} onPress={createGroup} disabled={groupBusy || selectedMemberIds.length === 0}>
+                  {groupBusy ? <ActivityIndicator size="small" color="#ffffff" /> : <Text style={styles.primaryButtonText}>Create group{selectedMemberIds.length ? ` (${selectedMemberIds.length + 1})` : ''}</Text>}
+                </Pressable>
+              </View>
+              {groupBusy && (
+                <Text style={[styles.rowSubtitle, themedMutedTextStyle]}>Creating group</Text>
+              )}
             </View>
           )}
 
-          <Text style={styles.sectionTitle}>Chats</Text>
+          <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Chats</Text>
+          {visibleChats.length === 0 && <Text style={[styles.emptyText, themedMutedTextStyle]}>No conversations yet</Text>}
           {visibleChats.map((chat) => {
             const chatTitle = titleForChat(chat);
             const chatSubtitle = subtitleForChat(chat);
+            const latestMessage = lastMessageByChat[chat.id];
+            const preview = messagePreview(latestMessage);
+            const ownLatest = latestMessage?.senderId === session.user.id;
             return (
-              <Pressable key={chat.id} style={styles.row} onPress={() => openChat(chat)}>
+              <Pressable key={chat.id} style={themedRowStyle} onPress={() => openChat(chat)}>
                 <UserAvatar label={chatTitle} status={chat.type === 'GROUP' ? null : chatSubtitle} group={chat.type === 'GROUP'} size={44} src={chat.type === 'GROUP' ? null : users.find((user) => chat.memberIds.includes(user.id))?.avatarUrl} />
                 <View style={styles.rowText}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>{chatTitle}</Text>
-                  <Text style={styles.rowSubtitle} numberOfLines={1}>{chatSubtitle}</Text>
+                  <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{chatTitle}</Text>
+                  <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{preview ? `${ownLatest ? 'You: ' : ''}${preview}` : chatSubtitle}</Text>
                 </View>
-                <Feather name="chevron-right" size={18} color="#94a3b8" />
+                <Text style={[styles.rowTime, themedMutedTextStyle]}>{latestMessage?.timestamp ? formatTime(latestMessage.timestamp) : ''}</Text>
               </Pressable>
             );
           })}
-          <Text style={styles.sectionTitle}>Saved contacts</Text>
-          {visibleUsers.length === 0 && <Text style={styles.emptyText}>Save or scan contacts to find registered people</Text>}
+          <Text style={[styles.sectionTitle, themedMutedTextStyle]}>Saved contacts</Text>
+          {visibleUsers.length === 0 && <Text style={[styles.emptyText, themedMutedTextStyle]}>Save or scan contacts to find registered people</Text>}
           {visibleUsers.map((user) => (
-            <Pressable key={user.id} style={styles.row} onPress={() => createPrivateChat(user.id)}>
+            <Pressable key={user.id} style={themedRowStyle} onPress={() => createPrivateChat(user.id)}>
               <UserAvatar label={user.name} status={presenceByUser[user.id] || 'OFFLINE'} size={44} src={user.avatarUrl} />
               <View style={styles.rowText}>
-                <Text style={styles.rowTitle} numberOfLines={1}>{user.name}</Text>
-                <Text style={styles.rowSubtitle} numberOfLines={1}>{presenceByUser[user.id] || 'OFFLINE'}</Text>
+                <Text style={[styles.rowTitle, themedTextStyle]} numberOfLines={1}>{user.name}</Text>
+                <Text style={[styles.rowSubtitle, themedMutedTextStyle]} numberOfLines={1}>{presenceByUser[user.id] || 'OFFLINE'}</Text>
               </View>
-              <Feather name="message-circle" size={18} color="#94a3b8" />
+              <Feather name="message-circle" size={18} color={darkMode ? '#94a3b8' : '#64748b'} />
             </Pressable>
           ))}
         </ScrollView>
       )}
+    </View>
+  );
+}
+
+const VISIBILITY_OPTIONS = [
+  ['everyone', 'Everyone'],
+  ['contacts', 'My contacts'],
+  ['nobody', 'Nobody']
+];
+
+const THEME_OPTIONS = [
+  ['light', 'Light'],
+  ['dark', 'Dark']
+];
+
+const WALLPAPER_OPTIONS = [
+  ['doodle', 'Doodle'],
+  ['mint', 'Mint'],
+  ['plain', 'Plain']
+];
+
+const FONT_OPTIONS = [
+  ['compact', 'Compact'],
+  ['normal', 'Normal'],
+  ['large', 'Large']
+];
+
+function SettingOptionRow({ darkMode = false, icon, title, value, options, onChange }) {
+  return (
+    <View style={styles.settingOptionRow}>
+      <View style={styles.settingSwitchIcon}>
+        <Feather name={icon} size={18} color={darkMode ? '#5eead4' : '#0f5d55'} />
+      </View>
+      <View style={styles.rowText}>
+        <Text style={[styles.settingSwitchTitle, darkMode && styles.textDark]} numberOfLines={1}>{title}</Text>
+        <View style={styles.optionPills}>
+          {options.map(([optionValue, label]) => {
+            const active = optionValue === value;
+            return (
+              <Pressable
+                key={optionValue}
+                style={[styles.optionPill, darkMode && styles.optionPillDark, active && styles.optionPillActive]}
+                onPress={() => onChange(optionValue)}
+              >
+                <Text style={[styles.optionPillText, darkMode && styles.mutedTextDark, active && styles.optionPillTextActive]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
     </View>
   );
 }
