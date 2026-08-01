@@ -1,0 +1,33 @@
+{
+  "name": "chit-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Real-time messaging and WebRTC calling platform",
+  "workspaces": [
+    "packages/*",
+    "apps/web",
+    "apps/mobile"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build:packages": "tsc --build packages/shared-types packages/api-client packages/call-sdk",
+    "clean:packages": "tsc --build --clean packages/shared-types packages/api-client packages/call-sdk",
+    "dev:web": "npm run build:packages && npm run dev --workspace @chitchat/web",
+    "dev:mobile": "npm run build:packages && npm run start --workspace @chitchat/mobile",
+    "build:web": "npm run build:packages && npm run build --workspace @chitchat/web",
+    "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "test": "npm run build:packages && npm run test --workspaces --if-present",
+    "lint": "eslint .",
+    "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,yml}\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "eslint": "^9.17.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.1",
+    "vitest": "^2.1.8"
+  }
+}

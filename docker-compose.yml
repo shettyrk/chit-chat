@@ -1,3 +1,29 @@
+# Local development stack.
+#
+#   docker compose up -d --build
+#
+# Web:     http://localhost:3000
+# Gateway: http://localhost:8080
+#
+# For production see docker-compose.prod.yml, which exposes only Caddy.
+
+x-service-build: &service-build
+  context: .
+  dockerfile: infra/docker/service.Dockerfile
+
+x-java-env: &java-env
+  JAVA_OPTS: -XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError
+  SERVER_ERROR_INCLUDE_MESSAGE: always
+
+x-datasource-env: &datasource-env
+  SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/messaging?createDatabaseIfNotExist=true
+  SPRING_DATASOURCE_USERNAME: root
+  SPRING_DATASOURCE_PASSWORD: root
+
+x-secrets-env: &secrets-env
+  JWT_SECRET: local-development-secret-please-change-me-32
+  NATS_URL: nats://nats:4222
+
 services:
   mysql:
     image: mysql:8.4
@@ -18,6 +44,11 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   nats:
     image: nats:2.10-alpine
@@ -25,36 +56,71 @@ services:
     ports:
       - "4222:4222"
       - "8222:8222"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # STUN/TURN. Uses host networking because TURN hands out a wide relay port
+  # range and Docker's userland proxy does not forward it usefully.
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    network_mode: host
+    command:
+      - -n
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --use-auth-secret
+      - --static-auth-secret=local-development-turn-secret
+      - --realm=chitchat.local
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --log-file=stdout
 
   api-gateway:
     build:
-      context: .
-      dockerfile: api-gateway/Dockerfile
+      <<: *service-build
+      args:
+        SERVICE: api-gateway
+    restart: unless-stopped
     environment:
-      JWT_SECRET: change-me-change-me-change-me-change-me
+      <<: [*java-env, *secrets-env]
+      SPRING_DATA_REDIS_HOST: redis
       USER_SERVICE_URL: http://user-service:8081
       CHAT_SERVICE_URL: http://chat-service:8082
       MESSAGE_SERVICE_URL: http://message-service:8083
       PRESENCE_SERVICE_URL: http://presence-service:8084
+      CALL_SERVICE_URL: http://call-service:8086
     ports:
       - "8080:8080"
     depends_on:
-      - user-service
-      - chat-service
-      - message-service
-      - presence-service
+      redis:
+        condition: service_started
+      user-service:
+        condition: service_started
+      chat-service:
+        condition: service_started
+      message-service:
+        condition: service_started
+      call-service:
+        condition: service_started
+      presence-service:
+        condition: service_started
 
   user-service:
     build:
-      context: .
-      dockerfile: user-service/Dockerfile
+      <<: *service-build
+      args:
+        SERVICE: user-service
+    restart: unless-stopped
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/messaging?createDatabaseIfNotExist=true
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: root
+      <<: [*java-env, *datasource-env, *secrets-env]
       SPRING_DATA_REDIS_HOST: redis
-      JWT_SECRET: change-me-change-me-change-me-change-me
       PHONE_DEFAULT_COUNTRY_CODE: "+91"
+      # Development only: returns the OTP in the response instead of sending SMS.
       OTP_RETURN_CODE: "true"
     ports:
       - "8081:8081"
@@ -62,65 +128,99 @@ services:
       mysql:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
 
   chat-service:
     build:
-      context: .
-      dockerfile: chat-service/Dockerfile
+      <<: *service-build
+      args:
+        SERVICE: chat-service
+    restart: unless-stopped
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/messaging?createDatabaseIfNotExist=true
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: root
+      <<: [*java-env, *datasource-env, *secrets-env]
     ports:
       - "8082:8082"
     depends_on:
       mysql:
         condition: service_healthy
+      nats:
+        condition: service_healthy
 
   message-service:
     build:
-      context: .
-      dockerfile: message-service/Dockerfile
+      <<: *service-build
+      args:
+        SERVICE: message-service
+    restart: unless-stopped
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/messaging?createDatabaseIfNotExist=true
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: root
-      JWT_SECRET: change-me-change-me-change-me-change-me
-      NATS_URL: nats://nats:4222
+      <<: [*java-env, *datasource-env, *secrets-env]
+      MEDIA_DIR: /app/uploads
+    volumes:
+      - media-data:/app/uploads
     ports:
       - "8083:8083"
     depends_on:
       mysql:
         condition: service_healthy
       nats:
-        condition: service_started
+        condition: service_healthy
+
+  call-service:
+    build:
+      <<: *service-build
+      args:
+        SERVICE: call-service
+    restart: unless-stopped
+    environment:
+      <<: [*java-env, *datasource-env, *secrets-env]
+      MESSAGE_SERVICE_URL: http://message-service:8083
+      # host.docker.internal resolves to the host, where coturn is listening.
+      TURN_URLS: turn:host.docker.internal:3478?transport=udp
+      TURN_SECRET: local-development-turn-secret
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8086:8086"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
 
   presence-service:
     build:
-      context: .
-      dockerfile: presence-service/Dockerfile
+      <<: *service-build
+      args:
+        SERVICE: presence-service
+    restart: unless-stopped
     environment:
-      NATS_URL: nats://nats:4222
+      <<: [*java-env, *secrets-env]
       SPRING_DATA_REDIS_HOST: redis
     ports:
       - "8084:8084"
     depends_on:
-      - redis
-      - nats
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
 
   notification-service:
     build:
-      context: .
-      dockerfile: notification-service/Dockerfile
+      <<: *service-build
+      args:
+        SERVICE: notification-service
+    restart: unless-stopped
     environment:
-      NATS_URL: nats://nats:4222
+      <<: [*java-env, *secrets-env]
     depends_on:
-      - nats
+      nats:
+        condition: service_healthy
 
-  frontend:
+  web:
     build:
-      context: frontend
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
     ports:
       - "3000:80"
     depends_on:
@@ -128,3 +228,4 @@ services:
 
 volumes:
   mysql-data:
+  media-data:

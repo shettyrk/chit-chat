@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "Chit Chat",
+    "slug": "chit-chat",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.example.chitchat",
+      "infoPlist": {
+        "NSContactsUsageDescription": "Chit Chat uses your contacts to find people who already use the app.",
+        "NSCameraUsageDescription": "Chit Chat uses the camera for video calls and to send photos.",
+        "NSMicrophoneUsageDescription": "Chit Chat uses the microphone for voice and video calls.",
+        "NSPhotoLibraryUsageDescription": "Chit Chat needs photo access to send images.",
+        "NSUserNotificationsUsageDescription": "Chit Chat sends notifications for new messages and calls.",
+        "UIBackgroundModes": ["audio", "voip"]
+      }
+    },
+    "android": {
+      "package": "com.example.chitchat",
+      "permissions": [
+        "READ_CONTACTS",
+        "POST_NOTIFICATIONS",
+        "CAMERA",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS",
+        "ACCESS_NETWORK_STATE",
+        "BLUETOOTH",
+        "WAKE_LOCK",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MICROPHONE"
+      ]
+    },
+    "plugins": [
+      "expo-asset",
+      "expo-contacts",
+      "expo-font",
+      "expo-notifications",
+      "expo-dev-client",
+      "@config-plugins/react-native-webrtc",
+      [
+        "expo-build-properties",
+        {
+          "android": { "minSdkVersion": 24 },
+          "ios": { "deploymentTarget": "15.1" }
+        }
+      ]
+    ]
+  }
+}
