@@ -1,0 +1,77 @@
+server:
+  port: 8083
+  shutdown: graceful
+  error:
+    include-message: ${SERVER_ERROR_INCLUDE_MESSAGE:never}
+    include-binding-errors: never
+    include-stacktrace: never
+  compression:
+    enabled: true
+    mime-types: application/json,text/plain
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+spring:
+  application:
+    name: message-service
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  # Java 21 virtual threads: this service holds many concurrent, mostly-idle
+  # WebSocket and HTTP connections, which is exactly the workload they suit.
+  threads:
+    virtual:
+      enabled: true
+  servlet:
+    multipart:
+      max-file-size: ${MAX_UPLOAD_SIZE:100MB}
+      max-request-size: ${MAX_UPLOAD_SIZE:100MB}
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/messaging}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:root}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 5
+      connection-timeout: 10000
+      leak-detection-threshold: 30000
+  jpa:
+    # Schema is owned by Flyway; Hibernate only checks the mapping matches.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+  flyway:
+    enabled: true
+    # Each service owns its own tables and its own history table in the shared schema.
+    table: flyway_history_message
+    baseline-on-migrate: true
+    baseline-version: 0
+
+chitchat:
+  jwt:
+    secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
+  nats:
+    url: ${NATS_URL:nats://localhost:4222}
+  crypto:
+    key: ${MESSAGE_ENCRYPTION_KEY:${JWT_SECRET:change-me-change-me-change-me-change-me}}
+  websocket:
+    allowed-origin-patterns: ${WEBSOCKET_ALLOWED_ORIGIN_PATTERNS:http://localhost:*,http://127.0.0.1:*,http://192.168.*:*,http://172.*:*,http://10.*:*}
+  media:
+    dir: ${MEDIA_DIR:uploads}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

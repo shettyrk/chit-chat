@@ -1,0 +1,70 @@
+server:
+  port: 8086
+  shutdown: graceful
+  error:
+    include-message: ${SERVER_ERROR_INCLUDE_MESSAGE:never}
+    include-binding-errors: never
+    include-stacktrace: never
+  compression:
+    enabled: true
+    mime-types: application/json,text/plain
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+spring:
+  application:
+    name: call-service
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/messaging}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:root}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:15}
+      minimum-idle: 3
+      connection-timeout: 10000
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    table: flyway_history_call
+    baseline-on-migrate: true
+    baseline-version: 0
+
+chitchat:
+  jwt:
+    secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
+  nats:
+    url: ${NATS_URL:nats://localhost:4222}
+  call:
+    ring-timeout: ${CALL_RING_TIMEOUT:45s}
+    max-duration: ${CALL_MAX_DURATION:4h}
+    # Mesh P2P: each participant connects to every other, so cost is quadratic.
+    # Raising this past ~4 needs an SFU instead.
+    max-participants: ${CALL_MAX_PARTICIPANTS:4}
+    sweep-interval: ${CALL_SWEEP_INTERVAL:PT10S}
+    message-service-url: ${MESSAGE_SERVICE_URL:http://localhost:8083}
+    ice:
+      stun-urls: ${STUN_URLS:stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      # Without TURN, calls between peers behind symmetric NAT will not connect.
+      turn-urls: ${TURN_URLS:}
+      turn-secret: ${TURN_SECRET:}
+      credential-ttl: ${TURN_CREDENTIAL_TTL:12h}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

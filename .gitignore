@@ -41,3 +41,6 @@ desktop.ini
 
 # Docker local overrides
 docker-compose.override.yml
+
+# TypeScript incremental build metadata
+*.tsbuildinfo

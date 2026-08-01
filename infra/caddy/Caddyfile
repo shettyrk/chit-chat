@@ -1,0 +1,27 @@
+# Public entry point. Caddy terminates TLS (automatic certificates when
+# PUBLIC_DOMAIN is a real domain) and proxies everything to the web container,
+# which serves the SPA and forwards /api and /ws to the gateway.
+
+{$PUBLIC_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		# getUserMedia is only available on a secure context, and HSTS keeps
+		# browsers from ever downgrading this origin to http.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Calling needs camera and microphone on this origin.
+		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
+	}
+
+	# Caddy upgrades WebSocket connections transparently; the long timeout keeps
+	# an idle call's signalling channel alive.
+	reverse_proxy web:80 {
+		transport http {
+			read_timeout 3600s
+			write_timeout 3600s
+		}
+	}
+}

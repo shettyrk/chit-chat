@@ -1,116 +1,132 @@
-# NATS Spring WhatsApp-Style Messaging
+# Chit Chat
 
-Scalable real-time messaging scaffold using Spring Boot microservices, NATS, MySQL, Redis, React, and Expo mobile.
+Real-time messaging with voice and video calling. Spring Boot microservices,
+NATS, MySQL and Redis on the backend; React and React Native clients sharing a
+typed TypeScript core.
 
-## Services
+## Layout
 
-- `api-gateway`: JWT validation and routing to backend services.
-- `user-service`: phone OTP login, contact discovery lookup, profile, and basic status storage.
-- `chat-service`: private/group conversation metadata and membership.
-- `message-service`: message persistence, delivery/read state, STOMP WebSocket bridge, NATS publishing/subscribing.
-- `presence-service`: online/offline and typing events through NATS.
-- `notification-service`: consumes message events and logs notification work for offline users.
-- `frontend`: React + Context API + STOMP client chat UI.
-- `mobile`: Expo React Native client for iOS and Android with OTP login, registered-contact discovery, local cache, STOMP live updates, groups, and media sends.
+```
+chit-chat/
+├── apps/
+│   ├── web/                 React 18 + Vite + TypeScript
+│   └── mobile/              Expo / React Native + TypeScript
+├── packages/
+│   ├── shared-types/        Wire contracts mirrored from the Java DTOs
+│   ├── api-client/          Typed REST client + reconnecting STOMP client
+│   └── call-sdk/            WebRTC mesh session and call state machine
+├── services/
+│   ├── platform-common/     Shared NATS, JWT, crypto and caching primitives
+│   ├── api-gateway/         JWT verification, routing, OTP rate limiting
+│   ├── user-service/        OTP auth, profiles, contacts, blocking
+│   ├── chat-service/        Conversations and membership
+│   ├── message-service/     Messages, media, and the single STOMP endpoint
+│   ├── call-service/        WebRTC signaling, call lifecycle, TURN credentials
+│   ├── presence-service/    Online state and typing indicators
+│   └── notification-service Push fan-out for offline users
+├── infra/
+│   ├── docker/              One parameterised Dockerfile for all services
+│   ├── caddy/               TLS-terminating reverse proxy
+│   └── coturn/              STUN/TURN reference configuration
+├── docs/
+└── scripts/
+```
 
-## Run
+The web and mobile apps share `packages/*` rather than duplicating client
+logic. `scripts/split-repos.sh` can carve any part out into its own repository
+with history intact — see [docs/architecture.md](docs/architecture.md).
 
-```powershell
+## Run it
+
+```bash
 docker compose up -d --build
 ```
 
-Frontend: http://localhost:3000
+| What | Where |
+| --- | --- |
+| Web app | http://localhost:3000 |
+| API gateway | http://localhost:8080 |
+| Swagger (user / chat / message / presence / call) | :8081 :8082 :8083 :8084 :8086 `/swagger-ui.html` |
 
-Gateway: http://localhost:8080
+Development sets `OTP_RETURN_CODE=true`, so the login code comes back in the API
+response and is shown in the UI instead of being sent by SMS.
 
-Mobile:
+### Working on the clients
 
-```powershell
-cd mobile
-npm install
-npm run start
+```bash
+npm install                  # once, at the repo root
+npm run build:packages       # shared packages must be built before either app
+npm run dev:web              # http://localhost:5173, proxying to :8080
+npm run dev:mobile           # Expo dev client
 ```
 
-Use `http://10.0.2.2:8080` and `ws://10.0.2.2:8083/ws/websocket` on the Android emulator. On a physical phone, replace the host with your computer LAN IP.
+The mobile app needs a **custom dev client**, not Expo Go —
+`react-native-webrtc` contains native code:
 
-Local OTP codes are returned in the API response and shown in the mobile/web UI because `docker-compose.yml` sets `OTP_RETURN_CODE=true`. In production, set `OTP_RETURN_CODE=false` and connect `OtpService` to a real SMS provider.
+```bash
+cd apps/mobile
+npx expo prebuild --clean
+npx expo run:android      # or run:ios
+```
 
-Swagger:
+On a physical device, point it at your machine:
+`EXPO_PUBLIC_API_BASE_URL=http://192.168.x.x:8080`.
 
-- http://localhost:8081/swagger-ui.html user-service
-- http://localhost:8082/swagger-ui.html chat-service
-- http://localhost:8083/swagger-ui.html message-service
-- http://localhost:8084/swagger-ui.html presence-service
+## Calling
 
-## Demo Flow
+Peer-to-peer WebRTC. The server never touches media — it authorizes
+participants, tracks call state, and relays SDP and ICE between peers.
 
-1. Enter a phone number in E.164 format, for example `+919876543210`.
-2. Request an OTP and verify it. Local Docker shows the development code in the UI.
-3. Create a private chat with both user IDs.
-4. Open two browsers, login as each user, and select the chat.
-5. Sending a message calls `POST /api/messages`, persists in MySQL, publishes `chat.message.send`, fans out to `chat.message.receive.{userId}`, then pushes to `/topic/messages/{userId}`.
+```
+Caller ──POST /api/calls──▶ call-service ──NATS──▶ message-service ──STOMP──▶ Callee
+                                (call.signal.{userId})    (/topic/calls/{userId})
 
-## Contact Discovery
+Caller ◀════════════ media, direct P2P (SRTP) ════════════▶ Callee
+                              ↕ when no direct path exists
+                         coturn TURN relay
+```
 
-The mobile app asks for contacts permission, reads phone numbers only, and calls `POST /api/users/contacts/lookup`. The backend normalizes numbers, returns matching registered users, and does not store the uploaded contact list.
+Clients hold **one** WebSocket. Call signaling rides the same STOMP connection
+as chat, presence and typing.
 
-## Oracle Cloud Deployment
+Group calls use a full mesh, so each participant connects to every other one.
+Cost grows quadratically, which is why `CALL_MAX_PARTICIPANTS` defaults to 4.
+Beyond that an SFU is the right answer — see [docs/calling.md](docs/calling.md).
 
-1. Create an OCI Ubuntu VM and open only ports `80` and `443` in the subnet/security list.
-2. Install Docker, upload or clone this repo, then copy `.env.example` to `.env`.
-3. Fill strong production values for `MYSQL_ROOT_PASSWORD`, `JWT_SECRET`, `PUBLIC_DOMAIN`, `CORS_ALLOWED_ORIGIN_PATTERNS`, and `WEBSOCKET_ALLOWED_ORIGIN_PATTERNS`.
-4. Run `./scripts/validate-prod-env.sh .env`.
-5. Run `./scripts/deploy-oracle.sh` to build and start the production Compose stack.
-6. Run `./scripts/backup-mysql.sh` before upgrades or risky data changes.
+**TURN is not optional in production.** Roughly 10–20% of connections sit behind
+symmetric NAT and cannot establish a direct path; without a relay those calls
+fail. `TURN_SECRET`, `TURN_REALM` and `TURN_EXTERNAL_IP` are all required, and
+`scripts/validate-prod-env.sh` refuses to deploy without them.
 
-Production Compose exposes only Caddy publicly. MySQL, Redis, NATS, gateway, backend services, and frontend Nginx stay inside Docker networking.
+## Tests
 
-## CI/CD
+```bash
+mvn verify                       # backend: JUnit 5, Testcontainers where needed
+npx vitest run --root packages   # shared TypeScript packages
+npm run typecheck                # web and mobile
+```
 
-GitHub Actions are included:
+## Database
 
-- `.github/workflows/ci.yml`: Maven verify, frontend build, mobile dependency install, npm audits, Docker builds, and production Compose validation.
-- `.github/workflows/deploy-oracle.yml`: manual workflow that builds images, pushes them to GHCR, uploads deployment files to an Oracle VM, and runs `scripts/deploy-oracle.sh`.
+Schema is owned by Flyway; Hibernate runs with `ddl-auto=validate` and refuses
+to start if an entity and the schema disagree. Each service owns its own tables
+and its own `flyway_history_*` table inside the shared database.
 
-Required GitHub secrets for Oracle deploy: `ORACLE_HOST`, `ORACLE_USER`, `ORACLE_SSH_KEY`, and `ORACLE_APP_DIR`.
+## Deploying
 
-If GHCR images are private, set these in the server `.env`: `REGISTRY_SERVER=ghcr.io`, `REGISTRY_USERNAME=<github-user>`, and `REGISTRY_TOKEN=<token-with-read-packages>`.
+See [DEPLOYMENT.md](DEPLOYMENT.md). In short:
 
-## Mobile Release
+```bash
+cp .env.example .env      # fill in real values
+./scripts/validate-prod-env.sh .env
+./scripts/deploy-oracle.sh
+```
 
-1. Replace `ios.bundleIdentifier` and `android.package` in `mobile/app.json` with your real reverse-DNS app IDs.
-2. Add production API URLs in the app before store builds.
-3. From `mobile`, run `npm install`, then `eas build --platform android --profile production` and `eas build --platform ios --profile production`.
-4. Submit with `eas submit --platform android` and `eas submit --platform ios`.
-5. Complete privacy forms for phone number, contacts, messages, media, and diagnostics.
-6. Add block/report/delete-account flows before public store launch.
+Production publishes only Caddy (80/443) and coturn (3478 plus the relay port
+range). Everything else stays on the private Docker network.
 
-## NATS Subjects
+## Docs
 
-- `chat.message.send`
-- `chat.message.receive.{userId}`
-- `user.status.update`
-- `chat.typing.{chatId}`
-- `chat.read.{chatId}`
-
-## Interview Notes
-
-### Why NATS over Kafka?
-
-NATS is small, fast, operationally simple, and built for low-latency fanout. It is a good fit for online messaging signals like message delivery, typing, and presence where request-to-push latency matters. Kafka is stronger for heavy durable event logs, analytics, and replay over long retention windows. This project uses NATS JetStream so critical message events can still be persisted and replayed while keeping the realtime path lightweight.
-
-### Scaling to Millions of Users
-
-Run gateway, message, presence, and notification services horizontally. WebSocket connections are distributed behind a load balancer with sticky sessions or an external STOMP broker relay. NATS handles cross-node event fanout, and each message service instance subscribes to wildcard subjects such as `chat.message.receive.*`. MySQL is partitioned by chat ID or time, read replicas serve history, Redis caches sessions and presence, and media goes to object storage rather than the database.
-
-### Offline Users
-
-Messages are persisted before publishing. If a user is offline, the UI receives the message on next sync from `GET /api/messages/chats/{chatId}`. Notification service can use the same event stream to trigger push/email. Delivery status changes to `DELIVERED` only when the receiver connection acknowledges delivery.
-
-### Ordering
-
-Ordering is maintained per chat by storing `created_at` and using a per-chat publish path. For stricter ordering at scale, route all events for a `chatId` to the same stream partition/key, assign monotonic sequence numbers per chat, and make clients sort by sequence before rendering.
-
-### Fault Tolerance
-
-The send API writes to MySQL before publishing. NATS JetStream can retain events for replay. Consumers use idempotent updates keyed by message ID. Services are stateless where possible, health-checked in Docker/Kubernetes, and can be restarted independently.
+- [docs/architecture.md](docs/architecture.md) — service boundaries, data flow, known trade-offs
+- [docs/calling.md](docs/calling.md) — the WebRTC signaling protocol end to end
+- [DEPLOYMENT.md](DEPLOYMENT.md) — hosting, TLS, firewall rules, backups

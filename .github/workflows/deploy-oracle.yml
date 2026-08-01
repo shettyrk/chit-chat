@@ -24,27 +24,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Every Java service is built from the same parameterised Dockerfile,
+          # selected with the SERVICE build arg.
           - image: api-gateway
-            context: .
-            dockerfile: api-gateway/Dockerfile
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=api-gateway
           - image: user-service
-            context: .
-            dockerfile: user-service/Dockerfile
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=user-service
           - image: chat-service
-            context: .
-            dockerfile: chat-service/Dockerfile
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=chat-service
           - image: message-service
-            context: .
-            dockerfile: message-service/Dockerfile
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=message-service
+          - image: call-service
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=call-service
           - image: presence-service
-            context: .
-            dockerfile: presence-service/Dockerfile
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=presence-service
           - image: notification-service
-            context: .
-            dockerfile: notification-service/Dockerfile
-          - image: frontend
-            context: frontend
-            dockerfile: frontend/Dockerfile
+            dockerfile: infra/docker/service.Dockerfile
+            build_args: SERVICE=notification-service
+          # The web image builds from the repo root because it consumes the
+          # workspace packages under packages/.
+          - image: web
+            dockerfile: apps/web/Dockerfile
+            build_args: ""
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -74,9 +81,12 @@ jobs:
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.context }}
+          context: .
           file: ${{ matrix.dockerfile }}
+          build-args: ${{ matrix.build_args }}
           push: true
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
           tags: |
             ${{ steps.vars.outputs.image_prefix }}/${{ matrix.image }}:${{ steps.vars.outputs.image_tag }}
             ${{ steps.vars.outputs.image_prefix }}/${{ matrix.image }}:latest
@@ -117,9 +127,10 @@ jobs:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
           ORACLE_APP_DIR: ${{ secrets.ORACLE_APP_DIR }}
         run: |
-          ssh -i ~/.ssh/oracle_deploy_key "$ORACLE_USER@$ORACLE_HOST" "mkdir -p '$ORACLE_APP_DIR/scripts'"
-          scp -i ~/.ssh/oracle_deploy_key docker-compose.prod.yml Caddyfile "$ORACLE_USER@$ORACLE_HOST:$ORACLE_APP_DIR/"
-          scp -i ~/.ssh/oracle_deploy_key scripts/deploy-oracle.sh scripts/validate-prod-env.sh scripts/backup-mysql.sh "$ORACLE_USER@$ORACLE_HOST:$ORACLE_APP_DIR/scripts/"
+          ssh -i ~/.ssh/oracle_deploy_key "$ORACLE_USER@$ORACLE_HOST" "mkdir -p '$ORACLE_APP_DIR/scripts' '$ORACLE_APP_DIR/infra/caddy'"
+          scp -i ~/.ssh/oracle_deploy_key docker-compose.prod.yml "$ORACLE_USER@$ORACLE_HOST:$ORACLE_APP_DIR/"
+          scp -i ~/.ssh/oracle_deploy_key infra/caddy/Caddyfile "$ORACLE_USER@$ORACLE_HOST:$ORACLE_APP_DIR/infra/caddy/"
+          scp -i ~/.ssh/oracle_deploy_key scripts/deploy-oracle.sh scripts/validate-prod-env.sh scripts/backup-mysql.sh scripts/split-repos.sh "$ORACLE_USER@$ORACLE_HOST:$ORACLE_APP_DIR/scripts/"
 
       - name: Run deployment
         shell: bash

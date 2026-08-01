@@ -14,10 +14,10 @@ Recommended starting options:
 
 | Use case | Good fit | Why |
 | --- | --- | --- |
-| Free demo or MVP | Oracle Cloud Always Free VM | Can run Docker Compose, database, Redis, NATS, frontend, and backend together. Capacity can be limited by regional availability. |
+| Free demo or MVP | Oracle Cloud Always Free VM | Can run Docker Compose, database, Redis, NATS, coturn, web, and backend together. Capacity can be limited by regional availability. |
 | Low-cost paid production | One VPS from DigitalOcean, Hetzner, Vultr, Linode/Akamai, or similar | Simple Docker deployment, predictable monthly cost, full control over ports and persistent volumes. |
 | Managed app hosting | Render, Fly.io, Railway, or similar | Easier deploys, logs, and TLS, but this app has many services, so costs rise faster than a single VPS. |
-| Static web only | Vercel, Cloudflare Pages, Netlify | Good for the React frontend only. Backend still needs a separate host. |
+| Static web only | Vercel, Cloudflare Pages, Netlify | Good for the React web app only. Backend still needs a separate host. |
 
 For around 500 registered users with light to moderate usage, start with:
 
@@ -52,11 +52,11 @@ Scale-up path:
 
 - `.env.example`: production environment template.
 - `docker-compose.prod.yml`: production stack with only Caddy exposed publicly, health checks, persistent volumes, log rotation, and registry image support.
-- `Caddyfile`: reverse proxy in front of the frontend Nginx container. If `PUBLIC_DOMAIN` is a real public domain, Caddy automatically requests HTTPS certificates.
+- `infra/caddy/Caddyfile`: reverse proxy in front of the web container (Nginx). If `PUBLIC_DOMAIN` is a real public domain, Caddy automatically requests HTTPS certificates.
 - `scripts/validate-prod-env.sh`: fails fast when required production settings are missing or unsafe.
 - `scripts/deploy-oracle.sh`: repeatable Oracle VM deploy script.
 - `scripts/backup-mysql.sh`: MySQL dump helper for pre-deploy backups.
-- `.github/workflows/ci.yml`: CI validation for backend, frontend, mobile dependencies, Docker builds, and Compose config.
+- `.github/workflows/ci.yml`: CI validation for backend, web, mobile, Docker builds, and Compose config.
 - `.github/workflows/deploy-oracle.yml`: manual CI/CD deploy path for Oracle VM.
 
 ## CI/CD Modes
@@ -155,9 +155,9 @@ Open `https://chitchat.<your-public-ip>.sslip.io` in a browser.
 
 ## Optional Static Frontend Hosting
 
-If you want the React frontend separately on Vercel or Cloudflare Pages:
+If you want the React web app separately on Vercel or Cloudflare Pages:
 
-- Project root: `frontend`
+- Project root: repository root, build command `npm run build:web`
 - Build command: `npm ci && npm run build`
 - Output directory: `dist`
 - Environment:
@@ -218,3 +218,67 @@ Expo currently lists a free EAS plan with monthly Android and iOS build allowanc
 - Run `./scripts/backup-mysql.sh` before deploys until MySQL is moved to managed backups.
 - Use a real domain for `PUBLIC_DOMAIN`, `CORS_ALLOWED_ORIGIN_PATTERNS`, and `WEBSOCKET_ALLOWED_ORIGIN_PATTERNS`; do not use wildcard origins in production.
 - The Docker stack now authenticates REST with JWT at the gateway and authenticates STOMP WebSocket connects with the same JWT.
+
+
+## Ports and firewall
+
+Only these need to be reachable from the internet:
+
+| Port | Protocol | Why |
+| --- | --- | --- |
+| 80 | TCP | HTTP, redirected to HTTPS by Caddy |
+| 443 | TCP | HTTPS and the WebSocket upgrade |
+| 3478 | UDP + TCP | STUN/TURN control |
+| 49160–49200 | UDP | TURN media relay (`TURN_MIN_PORT`–`TURN_MAX_PORT`) |
+
+On Oracle Cloud this means **both** the subnet security list and the instance's
+own `iptables`. Oracle images ship with a restrictive default `INPUT` chain, so
+opening the security list alone is not enough:
+
+```bash
+sudo iptables -I INPUT -p udp --dport 3478 -j ACCEPT
+sudo iptables -I INPUT -p tcp --dport 3478 -j ACCEPT
+sudo iptables -I INPUT -p udp --dport 49160:49200 -j ACCEPT
+sudo netfilter-persistent save
+```
+
+Forgetting the relay port range is the most common cause of calls that connect
+and then go silent: signaling succeeds over 443, ICE picks a relay candidate,
+and the media never arrives.
+
+## Calling checklist
+
+Before the first production call:
+
+1. `TURN_EXTERNAL_IP` is the VM's **public** IP, not the private NIC address.
+2. `TURN_REALM` resolves to that IP — clients dial `turn:<TURN_REALM>:3478`.
+3. `TURN_SECRET` is identical for coturn and call-service. It is, if both read
+   the same `.env`.
+4. The site is served over **HTTPS**. Browsers block `getUserMedia` on an
+   insecure origin, so calling is unavailable over plain HTTP.
+5. Verify the relay works with Trickle ICE
+   (<https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/>),
+   using credentials from `GET /api/calls/ice-servers`. A `relay` candidate must
+   appear. If only `srflx` shows, TURN is not reachable.
+
+```bash
+# Confirm coturn is listening and authenticating
+docker compose -f docker-compose.prod.yml logs coturn | tail -50
+```
+
+## Mobile release
+
+`react-native-webrtc` contains native code, so the app cannot run in Expo Go and
+needs a development or production build:
+
+```bash
+cd apps/mobile
+npx expo prebuild --clean
+eas build --platform android --profile production
+eas build --platform ios --profile production
+```
+
+Before submitting, replace `ios.bundleIdentifier` and `android.package` in
+`apps/mobile/app.json` with real reverse-DNS identifiers, and complete the store
+privacy forms for phone number, contacts, messages, media, camera, microphone
+and diagnostics.

@@ -1,0 +1,28 @@
+{
+  "name": "@chitchat/call-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Platform-agnostic WebRTC mesh session shared by the web and mobile apps",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc --build",
+    "clean": "tsc --build --clean",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@chitchat/shared-types": "1.0.0"
+  },
+  "devDependencies": {
+    "vitest": "^2.1.8"
+  }
+}
