@@ -17,3 +17,6 @@ uploads
 backups
 *.log
 docs
+
+.env
+.env.*

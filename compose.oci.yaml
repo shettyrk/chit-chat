@@ -1,0 +1,8 @@
+# The VM's Nginx handles public HTTP. Enable calling only after HTTPS setup.
+services:
+  caddy:
+    profiles: [domain]
+  coturn:
+    profiles: [calling]
+  web:
+    ports: ["127.0.0.1:18081:80"]
