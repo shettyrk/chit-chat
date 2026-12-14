@@ -56,34 +56,60 @@ Scale-up path:
 - `scripts/validate-prod-env.sh`: fails fast when required production settings are missing or unsafe.
 - `scripts/deploy-oracle.sh`: repeatable Oracle VM deploy script.
 - `scripts/backup-mysql.sh`: MySQL dump helper for pre-deploy backups.
-- `.github/workflows/ci.yml`: CI validation for backend, web, mobile, Docker builds, and Compose config.
-- `.github/workflows/deploy-oracle.yml`: manual CI/CD deploy path for Oracle VM.
+- `scripts/lib.sh`: shared paths, `.env` loading (variables already set in the shell win, as with `docker compose`) and the `compose` wrapper.
+- `.github/workflows/ci.yml`: CI validation for backend, web, mobile, Docker builds, Compose config and shell scripts.
+- `.github/workflows/release.yml`: continuous delivery — test, publish images to GHCR, deploy to the Oracle VM.
+- `.github/dependabot.yml`: weekly grouped updates for Maven, npm, GitHub Actions and Docker base images.
 
-## CI/CD Modes
+## CI/CD
 
-You can deploy in either mode:
-
-| Mode | Use when | How |
-| --- | --- | --- |
-| Build on Oracle VM | You upload or clone the repo directly on the server | Keep `DEPLOY_BUILD_ON_SERVER=true` in `.env`, then run `./scripts/deploy-oracle.sh`. |
-| Build in GitHub Actions | You want repeatable CI-built images and faster server updates | Run the manual `Deploy To Oracle` workflow. It pushes images to GHCR and runs the server deploy script with `DEPLOY_BUILD_ON_SERVER=false`. |
-
-GitHub deploy secrets:
-
-```text
-ORACLE_HOST=<vm-public-ip-or-hostname>
-ORACLE_USER=<ssh-user>
-ORACLE_SSH_KEY=<private-key-with-access-to-the-vm>
-ORACLE_APP_DIR=/opt/chit-chat
+```
+pull request ──► CI: backend tests · web/mobile typecheck · unit tests · image builds · compose + shellcheck
+push to main ──► Release: CI ─► publish 8 images to GHCR (amd64 + arm64, tag = commit SHA)
+                                 ─► deploy to `production` environment ─► smoke test
 ```
 
-For private GHCR packages, add this to the server `.env`:
+What a deploy does on the server (`scripts/deploy-oracle.sh`):
 
-```env
-REGISTRY_SERVER=ghcr.io
-REGISTRY_USERNAME=<github-username>
-REGISTRY_TOKEN=<token-with-read-packages>
-```
+1. Validates `.env` (`scripts/validate-prod-env.sh`).
+2. Dumps MySQL to `backups/` (Flyway migrations run as the new services start). Old dumps are pruned after `BACKUP_RETENTION_DAYS`.
+3. Pulls the release images; a missing tag fails here, before anything restarts.
+4. Starts the stack and waits up to `DEPLOY_WAIT_TIMEOUT` seconds for every health check.
+5. If anything is unhealthy, rolls back to the last healthy tag (recorded in `.deployed-release`) and fails the job. Database migrations from the failed release are **not** reverted — restore from the backup if a migration was the problem.
+
+### One-time setup
+
+1. **Settings → Environments → New environment** `production`. Add these secrets to it:
+
+   | Secret | Value |
+   | --- | --- |
+   | `ORACLE_HOST` | VM public IP or hostname |
+   | `ORACLE_USER` | SSH user (must be in the `docker` group) |
+   | `ORACLE_SSH_KEY` | Private key of a deploy-only key pair |
+   | `ORACLE_APP_DIR` | e.g. `/opt/chit-chat` (holds `.env`) |
+   | `ORACLE_KNOWN_HOSTS` | Output of `ssh-keyscan -H <host>`, verified against the VM's fingerprint. Without it the job trusts whatever host answers, and warns. |
+
+   Optionally add the environment **variable** `PUBLIC_URL` (e.g. `https://chat.example.com`) to enable the post-deploy smoke test and show the link on each run.
+
+2. To require approval before production, add **Required reviewers** to the `production` environment. Releases then wait for a click instead of deploying on every merge.
+3. Protect `main` (**Settings → Branches**): require pull requests and the CI checks (`Backend (Java 21)`, `Packages, web and mobile`, `Compose config`, the Docker image jobs) to pass.
+4. GHCR packages are private by default. Either make them public, or give the server read access in its `.env`:
+
+   ```env
+   REGISTRY_SERVER=ghcr.io
+   REGISTRY_USERNAME=<github-username>
+   REGISTRY_TOKEN=<PAT with read:packages>
+   ```
+
+5. Create `.env` on the server once (steps below). CI never uploads it; secrets stay on the VM.
+
+### Rollback and redeploy
+
+**Actions → Release → Run workflow** with `image_tag` set to an earlier commit SHA. This skips the build and deploys that tag's existing images.
+
+### Deploying without CI
+
+Clone the repo on the VM, keep `DEPLOY_BUILD_ON_SERVER=true`, and run `./scripts/deploy-oracle.sh`. It builds the images on the server. Automatic rollback only works in pull mode.
 
 ## Deploy Full App Free On Oracle Cloud
 
@@ -139,7 +165,7 @@ Example: if your VM IP is `203.0.113.10`, use `chitchat.203.0.113.10.sslip.io`.
 docker compose --env-file .env -f docker-compose.prod.yml ps
 ```
 
-9. Test:
+9. Test (only `/actuator/health` is public; metrics stay on the private network):
 
 ```bash
 curl https://chitchat.<your-public-ip>.sslip.io/actuator/health

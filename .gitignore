@@ -15,6 +15,7 @@ coverage/
 web-build/
 
 # Runtime data and uploads
+.deployed-release
 uploads/
 backups/
 *.log
