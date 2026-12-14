@@ -1,10 +1,9 @@
 name: CI
 
-# Pushes to main are verified by the Release workflow, which calls this one
-# before publishing images, so main is not listed here.
+# Runs once per push to an open PR. Pushes to main are verified by the Release
+# workflow, which calls this one before publishing images. Branches without a
+# PR can still be checked with workflow_dispatch.
 on:
-  push:
-    branches: ["feature/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
