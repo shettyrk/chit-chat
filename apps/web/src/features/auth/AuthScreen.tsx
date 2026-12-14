@@ -6,9 +6,9 @@ import { useSession } from '../../providers/SessionProvider';
 /**
  * Phone + OTP sign-in.
  *
- * In development the server returns the code in the response
- * (`OTP_RETURN_CODE=true`) and it is shown here; in production that field is
- * null and the code arrives by SMS.
+ * With `OTP_RETURN_CODE=true` (development, and production until an SMS
+ * provider is configured) the server returns the code and it is shown here;
+ * otherwise that field is null and the code arrives by SMS.
  */
 export function AuthScreen() {
   const { api, signIn } = useSession();
@@ -80,7 +80,7 @@ export function AuthScreen() {
           </>
         )}
 
-        {devCode && <p className="dev-code">Development code: {devCode}</p>}
+        {devCode && <p className="dev-code">Your login code: {devCode}</p>}
         {error && <p className="error">{error}</p>}
 
         <button className="primary" type="submit" disabled={busy}>

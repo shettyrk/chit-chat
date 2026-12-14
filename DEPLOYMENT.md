@@ -141,7 +141,8 @@ openssl rand -base64 32
 ```env
 MYSQL_ROOT_PASSWORD=<long random password>
 JWT_SECRET=<at least 32 random characters>
-OTP_RETURN_CODE=false
+# Shows the login code on screen until SMS is set up. See Production Notes.
+OTP_RETURN_CODE=true
 PHONE_DEFAULT_COUNTRY_CODE=+91
 ```
 
@@ -235,7 +236,7 @@ Expo currently lists a free EAS plan with monthly Android and iOS build allowanc
 
 ## Production Notes
 
-- `OTP_RETURN_CODE=false` must be used outside local development.
+- `OTP_RETURN_CODE=true` shows the login code on the login screen, which is the only way to sign in until `OtpService` has an SMS provider. It also lets anyone sign in as any phone number, so use it only for a closed demo; deploys print a warning while it is on.
 - `OtpService` still needs a real SMS provider before public launch.
 - Move media uploads to object storage before real traffic.
 - Add push notifications, delete-account, block/report, and privacy-policy flows before app-store release.

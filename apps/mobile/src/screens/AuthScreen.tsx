@@ -90,7 +90,7 @@ export function AuthScreen() {
         </>
       )}
 
-      {devCode && <Text style={styles.devCode}>Development code: {devCode}</Text>}
+      {devCode && <Text style={styles.devCode}>Your login code: {devCode}</Text>}
       {error !== '' && <Text style={styles.error}>{error}</Text>}
 
       <Pressable style={styles.primary} onPress={() => void submit()} disabled={busy}>
