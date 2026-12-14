@@ -5,4 +5,6 @@ services:
   coturn:
     profiles: [calling]
   web:
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "-", "http://127.0.0.1/healthz"]
     ports: ["127.0.0.1:18081:80"]
