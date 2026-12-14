@@ -25,7 +25,9 @@
   services trust that header precisely because nothing else can set it.
 - **NATS** carries every cross-service event. Each service subscribes to
   wildcard subjects, so any instance can serve any user's connection — that is
-  what makes the services horizontally scalable.
+  what makes the services horizontally scalable. Most subjects are core NATS
+  (at-most-once); the two that drive push notifications are persisted in
+  JetStream. See [Event delivery](#event-delivery).
 - **message-service owns the single STOMP endpoint.** It bridges NATS subjects
   to WebSocket destinations for chat, presence *and* calls, so a client holds one
   socket rather than one per feature.
@@ -57,9 +59,9 @@ Flyway migrations against its own `flyway_history_*` table.
 
 | Service | Tables |
 | --- | --- |
-| user-service | `users`, `user_saved_contacts`, `user_blocked_users`, `user_reports` |
+| user-service | `users`, `user_saved_contacts`, `user_blocked_users`, `user_reports`, `user_refresh_tokens` |
 | chat-service | `chats`, `chat_members`, `chat_admins` |
-| message-service | `messages`, `message_status` |
+| message-service | `messages`, `message_status`, `message_outbox` |
 | call-service | `calls`, `call_participants` |
 
 Two tables are read across boundaries and are effectively cross-service
@@ -90,6 +92,58 @@ into per-service databases means replacing those reads with API calls or events.
 
 Names live in one place: `Subjects` and `Destinations` in `platform-common`,
 mirrored by `Destinations` in `shared-types`.
+
+## Event delivery
+
+Anything that writes to the database and then announces the change publishes
+through a **transactional outbox**, not directly to NATS.
+
+`MessageService` used to call `nats.publish(...)` from inside its
+`@Transactional` method — its own comment claimed this happened after the
+transaction, which was not what the code did. Two failures followed from it: a
+commit that failed after the publish left every subscriber holding a message
+that does not exist, and a process that died after the commit dropped the
+notification entirely.
+
+Now events are written to `message_outbox` in the same transaction as the
+message, and `OutboxRelay` publishes them afterwards:
+
+- **`OutboxPublisher`** inserts the row and registers an after-commit hook.
+- **`OutboxRelay`** drains on that hook, so the happy path adds no latency, and
+  again every 2s, which is what recovers rows orphaned by a crashed instance.
+- Claims use `SELECT … FOR UPDATE SKIP LOCKED`, so every instance can drain
+  concurrently. Batches may therefore reach NATS slightly out of id order;
+  clients sort by `createdAt` and reconcile by message id, so it is not visible.
+
+Delivery is consequently **at-least-once** — a publish whose confirmation is
+lost is retried. Clients must key on message id, which both apps already do.
+
+### What is persisted, and what is not
+
+| Subjects | Transport | Why |
+| --- | --- | --- |
+| `chat.message.send`, `call.invite` | JetStream (`CHAT_NOTIFICATIONS`) | Drive push notifications. A notification-service that was down has no other way to learn a message was sent; the push would simply never happen. |
+| everything else | core NATS | At-most-once is correct. A client that missed a frame reconnects and re-reads state over REST, so a dropped frame costs nothing — and persisting the per-recipient fan-out would add disk and acks to the hottest path for no benefit. |
+
+notification-service consumes the stream through **durable** consumers, one per
+subject so a backlog of message pushes cannot delay a call invite. It
+acknowledges only after handling succeeds, so a failure is redelivered rather
+than lost. The outbox stamps `Nats-Msg-Id` with the row id, and the stream's
+duplicate window collapses a retry that follows a lost ack.
+
+JetStream is required at startup (the compose files already run NATS with
+`-js`). Failing to provision the stream is a hard error rather than a silent
+fallback to core NATS, because the fallback would keep reporting events as
+delivered while dropping them. `JETSTREAM_ENABLED=false` reverts to the old
+at-most-once behaviour deliberately.
+
+### Idempotent sends
+
+`clientMessageId` was accepted, echoed back and otherwise ignored, so a retried
+`POST /api/messages` — a flaky network, an app resumed mid-request — created a
+second copy of the message. It is now stored, with a unique index on
+`(sender_id, client_message_id)`. A retry returns the original message; two
+requests that race resolve to whichever one the index admitted.
 
 ## Performance decisions
 
@@ -123,17 +177,65 @@ mirrored by `Destinations` in `shared-types`.
 - Uploaded media is served with a content-type allowlist; anything else becomes
   an attachment download rather than something the browser will render.
 
+### Sessions
+
+A session is two credentials, because a signed JWT cannot be withdrawn once
+issued. The old design — one 30-day token with no server-side record — made
+logout, account deletion and session revocation all unimplementable: nothing the
+server did stopped that token working for a month.
+
+| Credential | Lifetime | Stored | Revocable |
+| --- | --- | --- | --- |
+| Access token (JWT, carries `jti`) | 15m | not stored; verified offline | denylisted in Redis for its remaining life |
+| Refresh token (opaque, 256-bit) | 30d | SHA-256 hash in `user_refresh_tokens` | immediately |
+
+- **Rotation.** Each refresh mints a new pair and retires the one presented, so
+  a stolen refresh token and the real client cannot both keep using the chain.
+- **Reuse detection.** Presenting an already-rotated token revokes its whole
+  family. That covers a replay and a client that retried a rotation whose
+  response it never received; the two are indistinguishable from the server, so
+  the safe response is to end the chain.
+- **Revocation.** `POST /api/users/logout` and account deletion revoke the
+  refresh token(s) and denylist the caller's access token. Other live access
+  tokens for that user are not known to the server — that is the cost of offline
+  verification, and the reason the access TTL is 15 minutes.
+- `ApiClient` renews transparently on a 401 and replays the request, sharing one
+  in-flight refresh across concurrent calls so a screen firing six requests does
+  not rotate six times and trip reuse detection.
+
+The gateway fails **open** if Redis is unreachable. Failing closed would lock
+every user out of the product over a cache outage; failing open narrows the
+exposure to tokens revoked during that outage, which live at most one access
+TTL.
+
+### Media URLs
+
+`/api/media/**` is public at the gateway and has to stay that way — `<img>` and
+`<video>` cannot send an Authorization header. Access control is therefore in
+the URL: each carries an expiry and an HMAC over `(filename, expiry)`, keyed by
+material derived from `MESSAGE_ENCRYPTION_KEY` but domain-separated from it.
+
+URLs are signed when a message is **serialised**, not when it is uploaded, so
+the database keeps the bare path and every client that reads a message gets a
+URL that currently works. Clients echo the signed URL back when sending;
+`MediaUrlSigner.canonical` strips it before storage, so a row never carries a
+baked-in expiry.
+
 ### Known gaps
 
-- **Media URLs are unauthenticated.** They contain a UUID and are therefore
-  unguessable, but anyone holding the URL can fetch the file. The route is public
-  because `<img>` cannot send an Authorization header. Signed, expiring URLs are
-  the fix.
+- **A signed media URL is not bound to a viewer.** Anyone holding an unexpired
+  one can fetch it, exactly as with an S3 presigned URL. Closing that means
+  giving up plain `<img src>` for authenticated fetches into blob URLs.
 - **No end-to-end encryption.** Adding it (e.g. the Signal protocol) means the
   server can no longer generate reply previews or search, and requires device
   key management.
 - **Media is on local disk.** Fine for one VM; multi-node needs object storage.
   `MediaStorage` is the seam to swap.
+- **Only message-service publishes through the outbox.** chat-service,
+  call-service and presence-service still publish inline. Presence and typing
+  are ephemeral by design, but `chat.membership.changed` and call state have the
+  same commit/publish gap that message-service had — bounded there by the
+  membership cache TTL and by call retries respectively.
 
 ## Splitting into separate repositories
 

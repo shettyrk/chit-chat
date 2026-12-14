@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { RealtimeClient } from '@chitchat/api-client';
 import type { ConnectionStatus } from '@chitchat/shared-types';
 
@@ -22,15 +30,23 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const { session } = useAuthenticatedSession();
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
 
+  // The token now rotates every few minutes. Reading it through a ref keeps the
+  // socket alive across a refresh; keying the client on it would tear down and
+  // rebuild the connection on every renewal.
+  const tokenRef = useRef(session.token);
+  tokenRef.current = session.token;
+
   const client = useMemo(
     () =>
       new RealtimeClient({
         url: WS_URL,
-        getToken: () => session.token,
+        // Re-read at CONNECT, so a reconnect always uses the current token.
+        getToken: () => tokenRef.current,
         onStatusChange: setStatus,
       }),
-    // Keyed on the token: a new sign-in must reconnect with the new credentials.
-    [session.token],
+    // Keyed on identity, not credentials: a different user must get a new
+    // connection, a renewed token must not.
+    [session.user.id],
   );
 
   useEffect(() => {

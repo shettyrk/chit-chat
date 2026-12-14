@@ -65,12 +65,18 @@ chitchat:
     secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
   nats:
     url: ${NATS_URL:nats://localhost:4222}
+    jetstream:
+      enabled: ${JETSTREAM_ENABLED:true}
+      retention: ${JETSTREAM_RETENTION:3d}
   crypto:
     key: ${MESSAGE_ENCRYPTION_KEY:${JWT_SECRET:change-me-change-me-change-me-change-me}}
   websocket:
     allowed-origin-patterns: ${WEBSOCKET_ALLOWED_ORIGIN_PATTERNS:http://localhost:*,http://127.0.0.1:*,http://192.168.*:*,http://172.*:*,http://10.*:*}
   media:
     dir: ${MEDIA_DIR:uploads}
+    # Life of a signed media URL. Signatures are minted on every read, so this
+    # bounds a leaked URL rather than one a client is actively using.
+    url-ttl: ${MEDIA_URL_TTL:24h}
 
 springdoc:
   swagger-ui:

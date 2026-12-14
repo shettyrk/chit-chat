@@ -1,9 +1,14 @@
 package com.chitchat.gateway;
 
 import com.chitchat.common.security.JwtSupport;
+import com.chitchat.common.security.RevokedTokens;
+import io.jsonwebtoken.Claims;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -21,9 +26,18 @@ import java.util.Optional;
  * <p>The header is stripped from every inbound request first, so a client
  * cannot spoof another user by setting it themselves. Downstream services trust
  * this header precisely because this filter is the only thing that sets it.
+ *
+ * <p>A valid signature is necessary but no longer sufficient. Signing is
+ * offline by design, which means a token stays valid until it expires no matter
+ * what happens to the account behind it — logging out, deleting the account or
+ * revoking a stolen session all did nothing until now. Each token carries a
+ * {@code jti}, and user-service records that id in Redis when the session ends;
+ * this filter rejects anything on that list.
  */
 @Component
 public class JwtGatewayFilter implements GlobalFilter, Ordered {
+    private static final Logger log = LoggerFactory.getLogger(JwtGatewayFilter.class);
+
     public static final String USER_ID_HEADER = "X-User-Id";
 
     /** Paths reachable without a token. */
@@ -32,8 +46,13 @@ public class JwtGatewayFilter implements GlobalFilter, Ordered {
             "/api/users/register",
             "/api/users/otp/start",
             "/api/users/otp/verify",
-            // Media URLs embed a UUID and are loaded by <img>/<video>, which
-            // cannot send an Authorization header.
+            // Both authenticate on the refresh token in the body, and both have
+            // to work once the access token has expired — which is exactly when
+            // a client needs them.
+            "/api/users/token/refresh",
+            "/api/users/logout",
+            // Media URLs carry their own signature and expiry, and are loaded by
+            // <img>/<video>, which cannot send an Authorization header.
             "/api/media/",
             // STOMP authenticates on its own CONNECT frame, not per HTTP request.
             "/ws",
@@ -41,9 +60,11 @@ public class JwtGatewayFilter implements GlobalFilter, Ordered {
     );
 
     private final JwtSupport jwt;
+    private final ReactiveStringRedisTemplate redis;
 
-    public JwtGatewayFilter(JwtSupport jwt) {
+    public JwtGatewayFilter(JwtSupport jwt, ReactiveStringRedisTemplate redis) {
         this.jwt = jwt;
+        this.redis = redis;
     }
 
     @Override
@@ -57,19 +78,47 @@ public class JwtGatewayFilter implements GlobalFilter, Ordered {
             return chain.filter(sanitized);
         }
 
-        Optional<String> userId = JwtSupport
+        Optional<Claims> claims = JwtSupport
                 .bearerToken(sanitized.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION))
-                .flatMap(jwt::subject);
+                .flatMap(jwt::verify);
 
-        if (userId.isEmpty()) {
-            sanitized.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-            return sanitized.getResponse().setComplete();
+        if (claims.isEmpty() || claims.get().getSubject() == null) {
+            return unauthorized(sanitized);
         }
 
-        ServerWebExchange authenticated = sanitized.mutate()
-                .request(builder -> builder.headers(headers -> headers.set(USER_ID_HEADER, userId.get())))
+        String userId = claims.get().getSubject();
+        String tokenId = claims.get().getId();
+
+        // Tokens issued before jti existed cannot be revoked individually; they
+        // are still signature-valid and simply expire on their own.
+        if (tokenId == null || tokenId.isBlank()) {
+            return chain.filter(withUserId(sanitized, userId));
+        }
+
+        return redis.hasKey(RevokedTokens.key(tokenId))
+                .defaultIfEmpty(false)
+                .onErrorResume(error -> {
+                    // Redis is down. Failing closed would lock every user out of
+                    // the product over a cache outage; failing open narrows the
+                    // exposure to tokens revoked during the outage, which live
+                    // at most one access-token TTL.
+                    log.warn("Revocation check unavailable; allowing request for user {}", userId, error);
+                    return Mono.just(false);
+                })
+                .flatMap(revoked -> revoked
+                        ? unauthorized(sanitized)
+                        : chain.filter(withUserId(sanitized, userId)));
+    }
+
+    private static ServerWebExchange withUserId(ServerWebExchange exchange, String userId) {
+        return exchange.mutate()
+                .request(builder -> builder.headers(headers -> headers.set(USER_ID_HEADER, userId)))
                 .build();
-        return chain.filter(authenticated);
+    }
+
+    private static Mono<Void> unauthorized(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+        return exchange.getResponse().setComplete();
     }
 
     private boolean isPublic(String path) {

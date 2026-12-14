@@ -8,8 +8,15 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 public interface MessageRepository extends JpaRepository<MessageEntity, String> {
+
+    /**
+     * Backs idempotent sends: a retried POST carrying the same client id
+     * resolves to the message the first attempt created.
+     */
+    Optional<MessageEntity> findBySenderIdAndClientMessageId(Long senderId, String clientMessageId);
 
     /**
      * Newest page of a chat's history.

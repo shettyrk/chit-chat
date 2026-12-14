@@ -28,3 +28,6 @@ spring:
 chitchat:
   nats:
     url: ${NATS_URL:nats://localhost:4222}
+    jetstream:
+      enabled: ${JETSTREAM_ENABLED:true}
+      retention: ${JETSTREAM_RETENTION:3d}

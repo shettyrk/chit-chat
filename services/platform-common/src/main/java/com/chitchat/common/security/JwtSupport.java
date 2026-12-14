@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * HMAC-SHA JWT issuing and verification.
@@ -31,10 +32,23 @@ public class JwtSupport {
         this.tokenTtl = tokenTtl;
     }
 
-    /** Issues a token whose subject is the user id. */
+    /** Issues a token whose subject is the user id, with a generated {@code jti}. */
     public String issue(Object userId, Map<String, Object> extraClaims) {
+        return issue(userId, extraClaims, UUID.randomUUID().toString());
+    }
+
+    /**
+     * Issues a token carrying a caller-chosen {@code jti}.
+     *
+     * <p>A signed JWT cannot be withdrawn once handed out, so the id is what
+     * makes revocation possible at all: logout and account deletion record it
+     * in a denylist that the gateway consults, and it expires from that
+     * denylist when the token would have expired anyway.
+     */
+    public String issue(Object userId, Map<String, Object> extraClaims, String tokenId) {
         Instant now = Instant.now();
         return Jwts.builder()
+                .id(tokenId)
                 .subject(String.valueOf(userId))
                 .claims(extraClaims == null ? Map.of() : extraClaims)
                 .issuedAt(Date.from(now))
@@ -48,13 +62,18 @@ public class JwtSupport {
         return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
     }
 
-    /** Returns the subject (user id) when the token is valid, otherwise empty. */
-    public Optional<String> subject(String token) {
+    /** Verified claims, or empty when the signature or expiry does not hold. */
+    public Optional<Claims> verify(String token) {
         try {
-            return Optional.ofNullable(parse(token).getSubject());
+            return Optional.of(parse(token));
         } catch (Exception ex) {
             return Optional.empty();
         }
+    }
+
+    /** Returns the subject (user id) when the token is valid, otherwise empty. */
+    public Optional<String> subject(String token) {
+        return verify(token).map(Claims::getSubject);
     }
 
     /** Extracts a bearer token from an {@code Authorization} header value. */

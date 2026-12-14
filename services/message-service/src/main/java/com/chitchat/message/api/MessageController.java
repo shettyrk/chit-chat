@@ -4,6 +4,7 @@ import com.chitchat.message.domain.DeliveryStatus;
 import com.chitchat.message.dto.MessageEvent;
 import com.chitchat.message.dto.Requests;
 import com.chitchat.message.media.MediaStorage;
+import com.chitchat.message.media.MediaUrlSigner;
 import com.chitchat.message.service.MessageService;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -38,10 +39,12 @@ import java.util.Map;
 public class MessageController {
     private final MessageService messages;
     private final MediaStorage media;
+    private final MediaUrlSigner mediaUrls;
 
-    public MessageController(MessageService messages, MediaStorage media) {
+    public MessageController(MessageService messages, MediaStorage media, MediaUrlSigner mediaUrls) {
         this.messages = messages;
         this.media = media;
+        this.mediaUrls = mediaUrls;
     }
 
     @PostMapping
@@ -109,11 +112,17 @@ public class MessageController {
         return messages.delete(currentUserId, messageId);
     }
 
+    /**
+     * Stores an upload and returns a signed, immediately usable URL.
+     *
+     * <p>Clients send this value straight back as a message's {@code mediaUrl};
+     * the signature is stripped before it is stored and re-minted on every read.
+     */
     @PostMapping(path = "/media", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, String> upload(
             @RequestHeader("X-User-Id") Long currentUserId,
             @RequestPart("file") MultipartFile file
     ) throws IOException {
-        return Map.of("url", media.store(file));
+        return Map.of("url", mediaUrls.sign(media.store(file)));
     }
 }

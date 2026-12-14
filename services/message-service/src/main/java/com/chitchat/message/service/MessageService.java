@@ -12,13 +12,15 @@ import com.chitchat.message.domain.MessageStatusRepository;
 import com.chitchat.message.domain.MessageType;
 import com.chitchat.message.dto.MessageEvent;
 import com.chitchat.message.dto.Requests;
-import io.nats.client.Connection;
+import com.chitchat.message.media.MediaUrlSigner;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Slice;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -44,8 +46,10 @@ public class MessageService {
     private final ChatMembership membership;
     private final BlockRegistry blocks;
     private final PayloadCipher cipher;
+    private final MediaUrlSigner mediaUrls;
     private final JsonCodec json;
-    private final Connection nats;
+    private final OutboxPublisher outbox;
+    private final TransactionTemplate transactions;
     private final JdbcTemplate jdbc;
 
     public MessageService(
@@ -54,8 +58,10 @@ public class MessageService {
             ChatMembership membership,
             BlockRegistry blocks,
             PayloadCipher cipher,
+            MediaUrlSigner mediaUrls,
             JsonCodec json,
-            Connection nats,
+            OutboxPublisher outbox,
+            TransactionTemplate transactions,
             JdbcTemplate jdbc
     ) {
         this.messages = messages;
@@ -63,13 +69,56 @@ public class MessageService {
         this.membership = membership;
         this.blocks = blocks;
         this.cipher = cipher;
+        this.mediaUrls = mediaUrls;
         this.json = json;
-        this.nats = nats;
+        this.outbox = outbox;
+        this.transactions = transactions;
         this.jdbc = jdbc;
     }
 
-    @Transactional
+    /**
+     * Sends a message, at most once per {@code clientMessageId}.
+     *
+     * <p>Deliberately not {@code @Transactional}: the duplicate check and the
+     * recovery below both have to see committed state from other transactions,
+     * which a method already enrolled in one cannot do. The write itself runs
+     * in {@link #transactions}.
+     */
     public MessageEvent send(Long senderId, Requests.SendMessage request) {
+        String clientMessageId = trimToNull(request.clientMessageId());
+
+        // The common retry: the first attempt committed and the response was
+        // lost on the way back, so the client sent it again.
+        if (clientMessageId != null) {
+            MessageEvent existing = findByClientId(senderId, clientMessageId);
+            if (existing != null) {
+                return existing;
+            }
+        }
+
+        try {
+            return transactions.execute(status -> insert(senderId, request, clientMessageId));
+        } catch (DataIntegrityViolationException ex) {
+            // The rarer retry: two attempts raced and the unique index rejected
+            // the loser. The winner's message is the correct answer for both.
+            if (clientMessageId == null) {
+                throw ex;
+            }
+            MessageEvent winner = findByClientId(senderId, clientMessageId);
+            if (winner == null) {
+                throw ex;
+            }
+            return winner;
+        }
+    }
+
+    private MessageEvent findByClientId(Long senderId, String clientMessageId) {
+        return messages.findBySenderIdAndClientMessageId(senderId, clientMessageId)
+                .map(message -> MessageEvent.from(message, List.of(), cipher, mediaUrls))
+                .orElse(null);
+    }
+
+    private MessageEvent insert(Long senderId, Requests.SendMessage request, String clientMessageId) {
         requireMember(request.chatId(), senderId);
 
         List<Long> recipientIds = membership.recipients(request.chatId(), senderId);
@@ -89,9 +138,11 @@ public class MessageService {
         message.setId(UUID.randomUUID().toString());
         message.setChatId(request.chatId());
         message.setSenderId(senderId);
+        message.setClientMessageId(clientMessageId);
         message.setContent(cipher.encryptText(request.content()));
         message.setType(type);
-        message.setMediaUrl(request.mediaUrl());
+        // Stored bare; the signature is minted per read.
+        message.setMediaUrl(mediaUrls.canonical(request.mediaUrl()));
         message.setReplyToMessageId(request.replyToMessageId());
         message.setReplyPreview(cipher.encryptText(replyPreviewFor(request.chatId(), request.replyToMessageId())));
         messages.save(message);
@@ -107,23 +158,32 @@ public class MessageService {
         }
         statuses.saveAll(initialStatuses);
 
-        MessageEvent event = MessageEvent.from(message, recipientIds, cipher);
-        publishSend(event, recipientIds, senderId);
+        MessageEvent event = MessageEvent.from(message, recipientIds, cipher, mediaUrls);
+        queueSend(event, recipientIds, senderId);
         return event;
     }
 
     /**
-     * Publishes after the transaction so a rollback cannot leave subscribers
-     * holding a message that was never persisted.
+     * Queues the fan-out. The events become publishable when this transaction
+     * commits, so a rollback cannot leave subscribers holding a message that
+     * was never persisted — which is what publishing inline used to do.
      */
-    private void publishSend(MessageEvent event, List<Long> recipientIds, Long senderId) {
+    private void queueSend(MessageEvent event, List<Long> recipientIds, Long senderId) {
         byte[] payload = json.bytes(event);
-        nats.publish(Subjects.MESSAGE_SEND, payload);
+        outbox.publish(Subjects.MESSAGE_SEND, payload);
         for (Long recipientId : blocks.deliverableRecipients(senderId, recipientIds)) {
-            nats.publish(Subjects.messageReceive(recipientId), payload);
+            outbox.publish(Subjects.messageReceive(recipientId), payload);
         }
         // Echo to the sender's other devices.
-        nats.publish(Subjects.messageReceive(senderId), payload);
+        outbox.publish(Subjects.messageReceive(senderId), payload);
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     @Transactional(readOnly = true)
@@ -137,7 +197,7 @@ public class MessageService {
                 : messages.findByChatIdAndCreatedAtLessThanOrderByCreatedAtDesc(chatId, before, page);
 
         List<MessageEvent> events = slice.getContent().stream()
-                .map(message -> MessageEvent.from(message, List.of(), cipher))
+                .map(message -> MessageEvent.from(message, List.of(), cipher, mediaUrls))
                 .toList();
 
         String nextCursor = slice.hasNext() && !events.isEmpty()
@@ -161,7 +221,7 @@ public class MessageService {
             return List.of();
         }
         return messages.findLatestPerChat(visible).stream()
-                .map(message -> MessageEvent.from(message, List.of(), cipher))
+                .map(message -> MessageEvent.from(message, List.of(), cipher, mediaUrls))
                 .toList();
     }
 
@@ -180,7 +240,7 @@ public class MessageService {
         }
 
         Requests.StatusEvent event = new Requests.StatusEvent(messageId, message.getChatId(), userId, entity.getStatus());
-        nats.publish(Subjects.read(message.getChatId()), json.bytes(event));
+        outbox.publish(Subjects.read(message.getChatId()), json.bytes(event));
         return event;
     }
 
@@ -192,7 +252,7 @@ public class MessageService {
         int updated = statuses.markChatStatus(chatId, userId, target, Instant.now());
 
         Requests.ChatStatusEvent event = new Requests.ChatStatusEvent(chatId, userId, target, updated);
-        nats.publish(Subjects.read(chatId), json.bytes(event));
+        outbox.publish(Subjects.read(chatId), json.bytes(event));
         return event;
     }
 
@@ -210,10 +270,10 @@ public class MessageService {
         message.setReplyPreview(null);
         messages.save(message);
 
-        MessageEvent event = MessageEvent.from(message, List.of(), cipher);
+        MessageEvent event = MessageEvent.from(message, List.of(), cipher, mediaUrls);
         byte[] payload = json.bytes(event);
         for (Long recipientId : membership.members(message.getChatId())) {
-            nats.publish(Subjects.messageReceive(recipientId), payload);
+            outbox.publish(Subjects.messageReceive(recipientId), payload);
         }
         return event;
     }
@@ -232,10 +292,10 @@ public class MessageService {
         message.setContent(cipher.encryptText(summary));
         messages.save(message);
 
-        MessageEvent event = MessageEvent.from(message, List.of(), cipher);
+        MessageEvent event = MessageEvent.from(message, List.of(), cipher, mediaUrls);
         byte[] payload = json.bytes(event);
         for (Long memberId : membership.members(chatId)) {
-            nats.publish(Subjects.messageReceive(memberId), payload);
+            outbox.publish(Subjects.messageReceive(memberId), payload);
         }
         return event;
     }

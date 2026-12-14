@@ -4,6 +4,8 @@ import com.chitchat.user.dto.UserDtos;
 import com.chitchat.user.service.UserAccountService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import com.chitchat.common.security.JwtSupport;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -65,8 +67,16 @@ public class UserController {
     }
 
     @DeleteMapping("/me")
-    public Map<String, Object> deleteAccount(@RequestHeader("X-User-Id") Long currentUserId) {
-        return accounts.deleteAccount(currentUserId);
+    public Map<String, Object> deleteAccount(
+            @RequestHeader("X-User-Id") Long currentUserId,
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization
+    ) {
+        // The bearer token is passed through so deletion can also denylist the
+        // access token the caller is holding right now.
+        return accounts.deleteAccount(
+                currentUserId,
+                JwtSupport.bearerToken(authorization).orElse(null)
+        );
     }
 
     private void requireSelf(Long currentUserId, Long targetUserId) {

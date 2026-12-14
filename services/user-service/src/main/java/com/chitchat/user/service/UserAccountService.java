@@ -1,6 +1,5 @@
 package com.chitchat.user.service;
 
-import com.chitchat.common.security.JwtSupport;
 import com.chitchat.user.domain.User;
 import com.chitchat.user.domain.UserRepository;
 import com.chitchat.user.dto.UserDtos;
@@ -28,20 +27,20 @@ public class UserAccountService {
     private final PasswordEncoder passwordEncoder;
     private final PhoneNumberNormalizer phoneNumbers;
     private final OtpService otp;
-    private final JwtSupport jwt;
+    private final TokenService tokens;
 
     public UserAccountService(
             UserRepository users,
             PasswordEncoder passwordEncoder,
             PhoneNumberNormalizer phoneNumbers,
             OtpService otp,
-            JwtSupport jwt
+            TokenService tokens
     ) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.phoneNumbers = phoneNumbers;
         this.otp = otp;
-        this.jwt = jwt;
+        this.tokens = tokens;
     }
 
     public UserDtos.OtpStartView startOtp(String rawPhone) {
@@ -144,10 +143,17 @@ public class UserAccountService {
         return UserDtos.UserView.from(users.save(user));
     }
 
-    /** Soft-deletes the account and scrubs personal fields. */
+    /**
+     * Soft-deletes the account, scrubs personal fields and ends every session.
+     *
+     * <p>Revoking the tokens is not optional cleanup: without it a deleted
+     * account keeps a working access token for the rest of its life, and a
+     * working refresh token for a month.
+     */
     @Transactional
-    public Map<String, Object> deleteAccount(Long userId) {
+    public Map<String, Object> deleteAccount(Long userId, String accessToken) {
         User user = requireUser(userId);
+        tokens.revokeAllSessions(userId, accessToken);
         user.setDeleted(true);
         user.setName("Deleted user");
         user.setPhone("deleted:" + userId);
@@ -241,8 +247,7 @@ public class UserAccountService {
     }
 
     private UserDtos.SessionView session(User user) {
-        String token = jwt.issue(user.getId(), Map.of("phone", user.getPhone()));
-        return new UserDtos.SessionView(token, UserDtos.UserView.from(user));
+        return tokens.startSession(user);
     }
 
     private Optional<User> findActiveByPhone(String rawPhone, String normalizedPhone) {

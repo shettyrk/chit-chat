@@ -34,7 +34,18 @@ export interface ApiClientOptions {
   baseUrl: string;
   /** Called before every request; return null when signed out. */
   getToken: () => string | null;
-  /** Invoked on a 401 so the app can clear its session. */
+  /**
+   * Current refresh token, if any. Supplying this turns on transparent renewal:
+   * a 401 triggers one refresh attempt and the original request is replayed.
+   */
+  getRefreshToken?: () => string | null;
+  /**
+   * Called with the new session after a successful refresh. Persist it
+   * synchronously — the replayed request reads the token back through
+   * `getToken` immediately afterwards.
+   */
+  onSessionRefreshed?: (session: Session) => void;
+  /** Invoked when a 401 could not be resolved, so the app can sign out. */
   onUnauthorized?: () => void;
   /** Overridable for tests and for React Native. */
   fetchImpl?: typeof fetch;
@@ -48,6 +59,12 @@ interface RequestOptions {
   query?: Record<string, string | number | boolean | undefined | null | Array<string | number>>;
   /** Skips the Authorization header, for the pre-login endpoints. */
   anonymous?: boolean;
+  /**
+   * Suppresses the refresh-and-replay path. Set on the refresh call itself,
+   * and on logout, where a 401 is the expected outcome rather than a problem
+   * to recover from.
+   */
+  noRetry?: boolean;
   signal?: AbortSignal;
 }
 
@@ -63,13 +80,24 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly getToken: () => string | null;
+  private readonly getRefreshToken: (() => string | null) | undefined;
+  private readonly onSessionRefreshed: ((session: Session) => void) | undefined;
   private readonly onUnauthorized: (() => void) | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
+  /**
+   * Shared across concurrent 401s so a screen that fires six requests at once
+   * performs one refresh, not six — six would rotate the token six times and
+   * trip the server's reuse detection, logging the user out.
+   */
+  private refreshInFlight: Promise<boolean> | null = null;
+
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl;
     this.getToken = options.getToken;
+    this.getRefreshToken = options.getRefreshToken;
+    this.onSessionRefreshed = options.onSessionRefreshed;
     this.onUnauthorized = options.onUnauthorized;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -99,6 +127,40 @@ export class ApiClient {
 
   login(request: LoginRequest): Promise<Session> {
     return this.request('/api/users/login', { method: 'POST', body: request, anonymous: true });
+  }
+
+  /**
+   * Exchanges a refresh token for a new session. Rarely needed directly —
+   * requests renew themselves when `getRefreshToken` is configured.
+   */
+  refreshSession(refreshToken: string): Promise<Session> {
+    return this.request('/api/users/token/refresh', {
+      method: 'POST',
+      body: { refreshToken },
+      anonymous: true,
+      noRetry: true,
+    });
+  }
+
+  /**
+   * Ends the session server-side: revokes the refresh token and denylists the
+   * access token for its remaining life. Best-effort — clearing local state is
+   * the caller's job and must happen regardless of whether this succeeds.
+   */
+  async logout(): Promise<void> {
+    const refreshToken = this.getRefreshToken?.() ?? null;
+    try {
+      // Not anonymous: the Authorization header is what lets the server
+      // denylist this access token rather than only revoking the refresh one.
+      await this.request('/api/users/logout', {
+        method: 'POST',
+        body: { refreshToken },
+        noRetry: true,
+      });
+    } catch {
+      // An expired or already-revoked token is a perfectly normal way to
+      // arrive here, and the user is signing out either way.
+    }
   }
 
   // -- users and contacts -----------------------------------------------
@@ -297,6 +359,38 @@ export class ApiClient {
 
   // -- transport ---------------------------------------------------------
 
+  /**
+   * Refreshes the session, at most one attempt at a time.
+   *
+   * <p>Returns false when there is nothing to refresh with or the refresh was
+   * rejected — in both cases the caller should treat the session as over.
+   */
+  private async renewSession(): Promise<boolean> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+
+    const refreshToken = this.getRefreshToken?.() ?? null;
+    if (!refreshToken || !this.onSessionRefreshed) return false;
+
+    const attempt = (async () => {
+      try {
+        const session = await this.refreshSession(refreshToken);
+        this.onSessionRefreshed?.(session);
+        return true;
+      } catch {
+        // Expired, revoked, or killed by reuse detection. Either way this
+        // session cannot continue.
+        return false;
+      }
+    })();
+
+    this.refreshInFlight = attempt;
+    try {
+      return await attempt;
+    } finally {
+      this.refreshInFlight = null;
+    }
+  }
+
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     let payload: string | undefined;
@@ -345,6 +439,12 @@ export class ApiClient {
     }
 
     if (response.status === 401 && !options.anonymous) {
+      // The access token is short-lived, so expiry is the ordinary way a
+      // session continues rather than an error. Renew once and replay; `send`
+      // re-reads `getToken`, so the replay carries the new token.
+      if (!options.noRetry && (await this.renewSession())) {
+        return this.send<T>(path, { ...options, noRetry: true }, headers, body);
+      }
       this.onUnauthorized?.();
     }
 

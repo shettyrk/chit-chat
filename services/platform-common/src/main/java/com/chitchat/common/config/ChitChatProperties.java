@@ -37,8 +37,19 @@ public class ChitChatProperties {
     public static class Jwt {
         /** HMAC signing secret. Must be at least 32 bytes. */
         private String secret;
-        /** How long an issued access token stays valid. */
-        private Duration ttl = Duration.ofDays(30);
+
+        /**
+         * How long an issued access token stays valid.
+         *
+         * <p>Short on purpose. Access tokens are verified offline, so the only
+         * bound on a leaked or logged-out token is this value plus whatever the
+         * denylist catches. Clients renew with their refresh token; they do not
+         * see an expiry.
+         */
+        private Duration ttl = Duration.ofMinutes(15);
+
+        /** How long a refresh token stays valid, absent rotation or revocation. */
+        private Duration refreshTtl = Duration.ofDays(30);
 
         public String getSecret() {
             return secret;
@@ -55,6 +66,14 @@ public class ChitChatProperties {
         public void setTtl(Duration ttl) {
             this.ttl = ttl;
         }
+
+        public Duration getRefreshTtl() {
+            return refreshTtl;
+        }
+
+        public void setRefreshTtl(Duration refreshTtl) {
+            this.refreshTtl = refreshTtl;
+        }
     }
 
     public static class Nats {
@@ -66,6 +85,12 @@ public class ChitChatProperties {
         private Duration reconnectWait = Duration.ofSeconds(2);
         /** Reconnect attempts before giving up. -1 means retry forever. */
         private int maxReconnects = -1;
+
+        private final JetStream jetstream = new JetStream();
+
+        public JetStream getJetstream() {
+            return jetstream;
+        }
 
         public String getUrl() {
             return url;
@@ -97,6 +122,52 @@ public class ChitChatProperties {
 
         public void setMaxReconnects(int maxReconnects) {
             this.maxReconnects = maxReconnects;
+        }
+    }
+
+    /**
+     * Durable event delivery. Only the subjects in {@code EventStreams} are
+     * persisted; the rest of the platform stays on core NATS deliberately.
+     */
+    public static class JetStream {
+        /**
+         * Turning this off reverts message and call-invite events to
+         * fire-and-forget, which means a notification-service restart silently
+         * drops the pushes it missed.
+         */
+        private boolean enabled = true;
+
+        /** How long an unconsumed event stays in the stream before ageing out. */
+        private Duration retention = Duration.ofDays(3);
+
+        /**
+         * Window in which a repeated {@code Nats-Msg-Id} is treated as a
+         * duplicate. Must comfortably exceed the outbox retry interval.
+         */
+        private Duration duplicateWindow = Duration.ofMinutes(5);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getRetention() {
+            return retention;
+        }
+
+        public void setRetention(Duration retention) {
+            this.retention = retention;
+        }
+
+        public Duration getDuplicateWindow() {
+            return duplicateWindow;
+        }
+
+        public void setDuplicateWindow(Duration duplicateWindow) {
+            this.duplicateWindow = duplicateWindow;
         }
     }
 

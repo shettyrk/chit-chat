@@ -3,6 +3,7 @@ package com.chitchat.message.dto;
 import com.chitchat.common.crypto.PayloadCipher;
 import com.chitchat.message.domain.MessageEntity;
 import com.chitchat.message.domain.MessageType;
+import com.chitchat.message.media.MediaUrlSigner;
 
 import java.time.Instant;
 import java.util.List;
@@ -24,7 +25,21 @@ public record MessageEvent(
         Instant createdAt,
         boolean deleted
 ) {
-    public static MessageEvent from(MessageEntity message, List<Long> recipientIds, PayloadCipher cipher) {
+    /**
+     * Builds the wire shape from a stored message.
+     *
+     * <p>The media URL is signed here rather than at upload time, because the
+     * database holds the bare path: a signature stored alongside the message
+     * would expire and leave the attachment permanently unfetchable. Minting it
+     * per serialisation means every client that receives a message also
+     * receives a URL that currently works.
+     */
+    public static MessageEvent from(
+            MessageEntity message,
+            List<Long> recipientIds,
+            PayloadCipher cipher,
+            MediaUrlSigner mediaUrls
+    ) {
         boolean deleted = message.isDeleted();
         return new MessageEvent(
                 message.getId(),
@@ -33,7 +48,7 @@ public record MessageEvent(
                 recipientIds,
                 deleted ? null : cipher.decryptText(message.getContent()),
                 message.getType(),
-                deleted ? null : message.getMediaUrl(),
+                deleted ? null : mediaUrls.sign(message.getMediaUrl()),
                 message.getReplyToMessageId(),
                 deleted ? null : cipher.decryptText(message.getReplyPreview()),
                 message.getCreatedAt(),

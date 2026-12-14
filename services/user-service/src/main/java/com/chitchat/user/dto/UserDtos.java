@@ -60,7 +60,20 @@ public final class UserDtos {
     public record ReportRequest(@NotNull Long reportedUserId, Long chatId, @Size(max = 500) String reason) {
     }
 
-    public record SessionView(String token, UserView user) {
+    /**
+     * A session is two credentials: a short-lived access token the client sends
+     * on every request, and a refresh token it exchanges for a new pair when
+     * that expires. {@code expiresInSeconds} lets the client renew ahead of
+     * time instead of discovering the expiry through a failed request.
+     */
+    public record SessionView(String token, String refreshToken, long expiresInSeconds, UserView user) {
+    }
+
+    public record RefreshRequest(@NotBlank String refreshToken) {
+    }
+
+    /** Refresh token is optional: a client that has lost it can still log out. */
+    public record LogoutRequest(String refreshToken) {
     }
 
     public record UserView(

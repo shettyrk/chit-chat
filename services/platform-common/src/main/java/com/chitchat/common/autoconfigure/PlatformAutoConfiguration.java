@@ -4,6 +4,7 @@ import com.chitchat.common.chat.ChatMembership;
 import com.chitchat.common.config.ChitChatProperties;
 import com.chitchat.common.crypto.PayloadCipher;
 import com.chitchat.common.json.JsonCodec;
+import com.chitchat.common.messaging.JetStreamProvisioner;
 import com.chitchat.common.security.JwtSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -71,6 +72,23 @@ public class PlatformAutoConfiguration {
                     .reconnectBufferSize(8 * 1024 * 1024)
                     .build();
             return Nats.connect(options);
+        }
+
+        /**
+         * Provisions the durable streams. Every service that talks to NATS runs
+         * this; it is idempotent, so the first one to start wins.
+         */
+        @Bean
+        @ConditionalOnMissingBean
+        @ConditionalOnProperty(
+                prefix = "chitchat.nats.jetstream", name = "enabled",
+                havingValue = "true", matchIfMissing = true
+        )
+        public JetStreamProvisioner jetStreamProvisioner(Connection connection, ChitChatProperties properties) {
+            ChitChatProperties.JetStream jetstream = properties.getNats().getJetstream();
+            return new JetStreamProvisioner(
+                    connection, jetstream.getRetention(), jetstream.getDuplicateWindow()
+            );
         }
     }
 

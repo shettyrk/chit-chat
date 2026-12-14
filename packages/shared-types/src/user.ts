@@ -19,8 +19,20 @@ export interface UserSummary {
   avatarUrl: string | null;
 }
 
+/**
+ * A signed-in session.
+ *
+ * `token` is short-lived and sent on every request. `refreshToken` is opaque,
+ * single-use, and exchanged for a new pair when the access token expires —
+ * `ApiClient` does that automatically, so most code only ever touches `token`.
+ * Both must be persisted together: keeping one without the other signs the user
+ * out at the next expiry.
+ */
 export interface Session {
   token: string;
+  refreshToken: string;
+  /** Lifetime of `token`, so a client can renew before it lapses. */
+  expiresInSeconds: number;
   user: User;
 }
 

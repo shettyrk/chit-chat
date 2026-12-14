@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
@@ -24,7 +25,11 @@ import java.time.Instant;
                 // History is always read newest-first within one chat.
                 @Index(name = "idx_messages_chat_created", columnList = "chat_id, created_at"),
                 @Index(name = "idx_messages_sender", columnList = "sender_id")
-        }
+        },
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_messages_sender_client_id",
+                columnNames = {"sender_id", "client_message_id"}
+        )
 )
 public class MessageEntity {
     @Id
@@ -47,6 +52,14 @@ public class MessageEntity {
 
     @Column(name = "media_url", length = 512)
     private String mediaUrl;
+
+    /**
+     * Sender-supplied id for the send, used to make retries idempotent. Unique
+     * per sender when present; null for messages the server originates, such as
+     * call log entries.
+     */
+    @Column(name = "client_message_id", length = 64)
+    private String clientMessageId;
 
     @Column(name = "reply_to_message_id", length = 36)
     private String replyToMessageId;
@@ -106,6 +119,14 @@ public class MessageEntity {
 
     public void setMediaUrl(String mediaUrl) {
         this.mediaUrl = mediaUrl;
+    }
+
+    public String getClientMessageId() {
+        return clientMessageId;
+    }
+
+    public void setClientMessageId(String clientMessageId) {
+        this.clientMessageId = clientMessageId;
     }
 
     public String getReplyToMessageId() {

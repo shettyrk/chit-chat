@@ -29,9 +29,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  const signOut = useCallback(() => {
-    remove(SESSION_STORAGE_KEY);
-    setSession(null);
+  /**
+   * Writes the ref as well as state, because `ApiClient` reads the token back
+   * through `getToken` the moment a refresh resolves — long before React has
+   * re-rendered and assigned the ref above.
+   */
+  const storeSession = useCallback((next: Session | null) => {
+    sessionRef.current = next;
+    if (next) {
+      writeJson(SESSION_STORAGE_KEY, next);
+    } else {
+      remove(SESSION_STORAGE_KEY);
+    }
+    setSession(next);
   }, []);
 
   const api = useMemo(
@@ -39,28 +49,44 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       new ApiClient({
         baseUrl: API_BASE_URL,
         getToken: () => sessionRef.current?.token ?? null,
+        getRefreshToken: () => sessionRef.current?.refreshToken ?? null,
+        // Refresh tokens rotate, so the replacement has to be persisted or the
+        // next renewal presents a token the server has already retired.
+        onSessionRefreshed: (next) => storeSession(next),
         onUnauthorized: () => {
-          // The token expired or was revoked; drop straight to the login screen.
-          remove(SESSION_STORAGE_KEY);
-          setSession(null);
+          // Refresh already failed by this point: the session is genuinely
+          // over, so drop straight to the login screen.
+          storeSession(null);
         },
       }),
-    [],
+    [storeSession],
   );
 
-  const signIn = useCallback((next: Session) => {
-    writeJson(SESSION_STORAGE_KEY, next);
-    setSession(next);
-  }, []);
+  const signOut = useCallback(() => {
+    // Started before the local session is cleared: `logout` reads the tokens it
+    // needs to revoke synchronously, so the order here matters. The result is
+    // not awaited — the user leaves for the login screen either way, and a
+    // failed revocation still expires on its own.
+    const revoking = api.logout();
+    storeSession(null);
+    void revoking;
+  }, [api, storeSession]);
 
-  const updateUser = useCallback((user: Partial<User>) => {
-    setSession((current) => {
-      if (!current) return current;
-      const next: Session = { ...current, user: { ...current.user, ...user } };
-      writeJson(SESSION_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+  const signIn = useCallback(
+    (next: Session) => {
+      storeSession(next);
+    },
+    [storeSession],
+  );
+
+  const updateUser = useCallback(
+    (user: Partial<User>) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      storeSession({ ...current, user: { ...current.user, ...user } });
+    },
+    [storeSession],
+  );
 
   const value = useMemo<SessionContextValue>(
     () => ({ session, api, signIn, signOut, updateUser }),

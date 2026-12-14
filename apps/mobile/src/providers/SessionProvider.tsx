@@ -38,7 +38,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     void readJson<Session | null>(STORAGE_KEYS.session, null).then((stored) => {
       if (cancelled) return;
-      if (stored) setSession(stored);
+      if (stored) {
+        // Ref as well as state: a request can fire before the next render.
+        sessionRef.current = stored;
+        setSession(stored);
+      }
       setBooting(false);
     });
     return () => {
@@ -46,25 +50,46 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  /**
+   * Writes the ref as well as state and storage: `ApiClient` reads the token
+   * back through `getToken` as soon as a refresh resolves, well before React
+   * has re-rendered and reassigned the ref above.
+   */
+  const storeSession = useCallback((next: Session | null) => {
+    sessionRef.current = next;
+    if (next) {
+      void writeJson(STORAGE_KEYS.session, next);
+    } else {
+      void removeKey(STORAGE_KEYS.session);
+    }
+    setSession(next);
+  }, []);
+
   const api = useMemo(
     () =>
       new ApiClient({
         baseUrl: API_BASE_URL,
         getToken: () => sessionRef.current?.token ?? null,
+        getRefreshToken: () => sessionRef.current?.refreshToken ?? null,
+        // Access tokens are short-lived; without this the app would bounce to
+        // the login screen every few minutes. Refresh tokens rotate, so the
+        // replacement must be persisted.
+        onSessionRefreshed: (next) => storeSession(next),
         onUnauthorized: () => {
-          void removeKey(STORAGE_KEYS.session);
-          setSession(null);
+          storeSession(null);
         },
         // Mobile networks are slower than a desktop connection.
         timeoutMs: 30_000,
       }),
-    [],
+    [storeSession],
   );
 
-  const signIn = useCallback((next: Session) => {
-    void writeJson(STORAGE_KEYS.session, next);
-    setSession(next);
-  }, []);
+  const signIn = useCallback(
+    (next: Session) => {
+      storeSession(next);
+    },
+    [storeSession],
+  );
 
   const signOut = useCallback(() => {
     const current = sessionRef.current;
@@ -72,18 +97,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // Best-effort: tell the server we are going offline before dropping the token.
       void api.setOffline(current.user.id).catch(() => {});
     }
-    void removeKey(STORAGE_KEYS.session);
-    setSession(null);
-  }, [api]);
+    // Started before the session is cleared: `logout` reads the tokens it
+    // revokes synchronously, so the order matters.
+    const revoking = api.logout();
+    storeSession(null);
+    void revoking;
+  }, [api, storeSession]);
 
-  const updateUser = useCallback((user: Partial<User>) => {
-    setSession((current) => {
-      if (!current) return current;
-      const next: Session = { ...current, user: { ...current.user, ...user } };
-      void writeJson(STORAGE_KEYS.session, next);
-      return next;
-    });
-  }, []);
+  const updateUser = useCallback(
+    (user: Partial<User>) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      storeSession({ ...current, user: { ...current.user, ...user } });
+    },
+    [storeSession],
+  );
 
   const value = useMemo<SessionContextValue>(
     () => ({ session, api, booting, signIn, signOut, updateUser }),

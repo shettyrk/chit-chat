@@ -156,6 +156,9 @@ services:
     environment:
       <<: [*java-env, *datasource-env]
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_TTL: ${JWT_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-30d}
+      # Backs the access-token denylist that api-gateway consults.
       SPRING_DATA_REDIS_HOST: redis
       PHONE_DEFAULT_COUNTRY_CODE: ${PHONE_DEFAULT_COUNTRY_CODE:-+91}
       OTP_RETURN_CODE: ${OTP_RETURN_CODE:-false}
@@ -210,7 +213,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       MESSAGE_ENCRYPTION_KEY: ${MESSAGE_ENCRYPTION_KEY:-${JWT_SECRET}}
       NATS_URL: nats://nats:4222
+      JETSTREAM_ENABLED: ${JETSTREAM_ENABLED:-true}
+      JETSTREAM_RETENTION: ${JETSTREAM_RETENTION:-3d}
       MEDIA_DIR: /app/uploads
+      MEDIA_URL_TTL: ${MEDIA_URL_TTL:-24h}
       WEBSOCKET_ALLOWED_ORIGIN_PATTERNS: ${WEBSOCKET_ALLOWED_ORIGIN_PATTERNS:?Set WEBSOCKET_ALLOWED_ORIGIN_PATTERNS in .env}
     volumes:
       - media-uploads:/app/uploads
@@ -291,6 +297,8 @@ services:
     environment:
       <<: *java-env
       NATS_URL: nats://nats:4222
+      JETSTREAM_ENABLED: ${JETSTREAM_ENABLED:-true}
+      JETSTREAM_RETENTION: ${JETSTREAM_RETENTION:-3d}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8085/actuator/health | grep -q UP"]
       interval: 15s

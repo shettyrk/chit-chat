@@ -53,7 +53,11 @@ spring:
 chitchat:
   jwt:
     secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
-    ttl: ${JWT_TTL:30d}
+    # Short by design: an access token is verified offline, so this is the
+    # window in which a revoked session can still act. Clients renew silently
+    # with their refresh token.
+    ttl: ${JWT_TTL:15m}
+    refresh-ttl: ${JWT_REFRESH_TTL:30d}
   phone:
     default-country-code: ${PHONE_DEFAULT_COUNTRY_CODE:+91}
   otp:

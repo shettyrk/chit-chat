@@ -50,6 +50,9 @@ chitchat:
     secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
   nats:
     url: ${NATS_URL:nats://localhost:4222}
+    jetstream:
+      enabled: ${JETSTREAM_ENABLED:true}
+      retention: ${JETSTREAM_RETENTION:3d}
   call:
     ring-timeout: ${CALL_RING_TIMEOUT:45s}
     max-duration: ${CALL_MAX_DURATION:4h}
