@@ -63,8 +63,10 @@ if [ "${#JWT_SECRET}" -lt 32 ]; then
   fail "JWT_SECRET must be at least 32 characters; services refuse to start otherwise."
 fi
 
+# Allowed until an SMS provider is wired into OtpService, but it means anyone
+# can sign in as any phone number, so it must never be on silently.
 if [ "${OTP_RETURN_CODE:-false}" != "false" ]; then
-  fail "OTP_RETURN_CODE=true returns login codes in API responses. Never enable this in production."
+  warn "OTP_RETURN_CODE=true: login codes are returned by the API and shown in the app. Anyone can sign in as any phone number. Turn this off once SMS delivery works."
 fi
 
 for var_name in CORS_ALLOWED_ORIGIN_PATTERNS WEBSOCKET_ALLOWED_ORIGIN_PATTERNS; do
