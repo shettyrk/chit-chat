@@ -6,8 +6,9 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 
@@ -32,8 +33,9 @@ public class OutboxEntry {
     @Column(nullable = false, length = 255)
     private String subject;
 
-    @Lob
-    @Column(nullable = false)
+    // Match the V3 LONGBLOB and the JDBC type returned by MySQL Connector/J.
+    @JdbcTypeCode(SqlTypes.LONGVARBINARY)
+    @Column(nullable = false, columnDefinition = "LONGBLOB")
     private byte[] payload;
 
     @Column(name = "created_at", nullable = false, updatable = false)
