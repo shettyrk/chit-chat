@@ -20,6 +20,12 @@ x-security: &default-security
   security_opt:
     - no-new-privileges:true
 
+# Spring drains in-flight requests for up to 30s on SIGTERM; Docker's default
+# 10s would kill it mid-drain on every deploy.
+x-java-service: &java-service
+  <<: *default-security
+  stop_grace_period: 40s
+
 x-service-build: &service-build
   context: .
   dockerfile: infra/docker/service.Dockerfile
@@ -144,7 +150,7 @@ services:
       presence-service: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   user-service:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/user-service:${IMAGE_TAG:-latest}
@@ -176,7 +182,7 @@ services:
       redis: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   chat-service:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/chat-service:${IMAGE_TAG:-latest}
@@ -199,7 +205,7 @@ services:
       nats: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   message-service:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/message-service:${IMAGE_TAG:-latest}
@@ -231,7 +237,7 @@ services:
       nats: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   call-service:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/call-service:${IMAGE_TAG:-latest}
@@ -261,7 +267,7 @@ services:
       nats: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   presence-service:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/presence-service:${IMAGE_TAG:-latest}
@@ -285,7 +291,7 @@ services:
       nats: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   notification-service:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/notification-service:${IMAGE_TAG:-latest}
@@ -309,7 +315,7 @@ services:
       nats: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
-    <<: *default-security
+    <<: *java-service
 
   web:
     image: ${REGISTRY_IMAGE_PREFIX:-chit-chat}/web:${IMAGE_TAG:-latest}

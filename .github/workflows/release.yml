@@ -1,0 +1,264 @@
+name: Release
+
+# Every push to main is tested, published to GHCR as multi-arch images tagged
+# with the commit SHA, and deployed to the Oracle VM behind the `production`
+# environment (add required reviewers there to turn this into a manual gate).
+#
+# Run it by hand with an existing image_tag to redeploy or roll back without
+# rebuilding.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Existing image tag to deploy (rollback/redeploy). Leave empty to build and deploy the selected ref."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# Queue releases rather than cancel them: cancelling a run mid-deploy would
+# leave the server half-updated. GitHub keeps only the newest pending run.
+concurrency:
+  group: release-production
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve release
+    runs-on: ubuntu-latest
+    outputs:
+      image_prefix: ${{ steps.vars.outputs.image_prefix }}
+      image_tag: ${{ steps.vars.outputs.image_tag }}
+    steps:
+      - name: Resolve image prefix and tag
+        id: vars
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.image_tag }}
+        run: |
+          image_prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ -n "$REQUESTED_TAG" ]; then
+            # The tag ends up in a remote shell command; keep it to registry-legal characters.
+            if ! [[ "$REQUESTED_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "::error::image_tag '$REQUESTED_TAG' is not a valid Docker tag."
+              exit 1
+            fi
+            image_tag="$REQUESTED_TAG"
+          else
+            image_tag="$GITHUB_SHA"
+          fi
+          {
+            echo "image_prefix=$image_prefix"
+            echo "image_tag=$image_tag"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: resolve
+    # A redeploy of an existing tag skips CI and publish.
+    if: inputs.image_tag == ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      build_images: false
+
+  publish:
+    name: Publish ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    needs: [resolve, ci]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image:
+          - api-gateway
+          - user-service
+          - chat-service
+          - message-service
+          - call-service
+          - presence-service
+          - notification-service
+          # Builds from the repo root because it consumes packages/.
+          - web
+    env:
+      IMAGE: ${{ needs.resolve.outputs.image_prefix }}/${{ matrix.image }}
+      TAG: ${{ needs.resolve.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The compile stages run natively on the runner (see the Dockerfiles);
+      # QEMU is only needed for the arm64 runtime layer's apt-get. The web
+      # runtime stage has no RUN, so it needs none.
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.image != 'web'
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # Every Java service shares one Dockerfile, selected by SERVICE.
+          file: ${{ matrix.image == 'web' && 'apps/web/Dockerfile' || 'infra/docker/service.Dockerfile' }}
+          build-args: SERVICE=${{ matrix.image }}
+          # amd64 for most VPS hosts, arm64 for Oracle's Ampere A1 free tier.
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Same scopes as ci.yml, so PR builds reuse what main has cached.
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=${{ matrix.image }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.TAG }}
+            ${{ env.IMAGE }}:latest
+
+  scan:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    needs: [resolve, publish]
+    permissions:
+      contents: read
+      packages: read
+    # Report-only and off the deploy path: a fresh CVE in a base image should
+    # not block an urgent fix from shipping. Findings land in the run summary.
+    continue-on-error: true
+    env:
+      PREFIX: ${{ needs.resolve.outputs.image_prefix }}
+      TAG: ${{ needs.resolve.outputs.image_tag }}
+      TRIVY_USERNAME: ${{ github.actor }}
+      TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Scan published images
+        run: |
+          # One Trivy pull and one vulnerability DB download for all images.
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          for image in api-gateway user-service chat-service message-service \
+                       call-service presence-service notification-service web; do
+            {
+              echo "### $image"
+              echo '```'
+              docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
+                -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" aquasec/trivy:0.58.1 image \
+                --quiet --no-progress --ignore-unfixed --severity HIGH,CRITICAL \
+                --platform linux/amd64 "$PREFIX/$image:$TAG"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  deploy:
+    name: Deploy to Oracle VM
+    runs-on: ubuntu-latest
+    needs: [resolve, publish]
+    # Also runs when ci/publish were skipped for a redeploy; any failure
+    # upstream stops it.
+    if: ${{ !cancelled() && !failure() }}
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    timeout-minutes: 30
+    env:
+      ORACLE_USER: ${{ secrets.ORACLE_USER }}
+      ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+      ORACLE_APP_DIR: ${{ secrets.ORACLE_APP_DIR }}
+      IMAGE_PREFIX: ${{ needs.resolve.outputs.image_prefix }}
+      IMAGE_TAG: ${{ needs.resolve.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docker-compose.prod.yml
+            infra/caddy
+            scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Check deploy configuration
+        env:
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          missing=()
+          for name in ORACLE_HOST ORACLE_USER ORACLE_APP_DIR ORACLE_SSH_KEY; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing secrets in the 'production' environment: ${missing[*]}. See DEPLOYMENT.md."
+            exit 1
+          fi
+
+      - name: Configure SSH
+        env:
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$ORACLE_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$ORACLE_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$ORACLE_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::ORACLE_KNOWN_HOSTS is not set; trusting the host key scanned now. Pin it to rule out a spoofed host."
+            ssh-keyscan -H "$ORACLE_HOST" > ~/.ssh/known_hosts
+          fi
+          cat > ~/.ssh/config <<EOF
+          Host deploy-target
+            HostName $ORACLE_HOST
+            User $ORACLE_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+          EOF
+
+      # One connection ships the files and runs the deploy, which backs up
+      # MySQL, pulls the images, waits for every health check and rolls back
+      # to the previous release if any of them fail. The server's .env is
+      # never touched.
+      - name: Deploy ${{ needs.resolve.outputs.image_tag }}
+        run: |
+          # Variables expand on the runner side on purpose.
+          # shellcheck disable=SC2029
+          tar -czf - docker-compose.prod.yml infra/caddy/Caddyfile scripts \
+            | ssh deploy-target "mkdir -p '$ORACLE_APP_DIR' && cd '$ORACLE_APP_DIR' && tar -xzf - && \
+                REGISTRY_IMAGE_PREFIX='$IMAGE_PREFIX' IMAGE_TAG='$IMAGE_TAG' DEPLOY_BUILD_ON_SERVER=false \
+                bash scripts/deploy-oracle.sh"
+
+      - name: Smoke test
+        if: vars.PUBLIC_URL != ''
+        env:
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+        run: |
+          for attempt in $(seq 1 12); do
+            if curl -fsS --max-time 10 "$PUBLIC_URL/actuator/health" | grep -q '"UP"' \
+              && curl -fsS --max-time 10 -o /dev/null "$PUBLIC_URL/"; then
+              echo "Smoke test passed for $PUBLIC_URL"
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 10s"
+            sleep 10
+          done
+          echo "::error::$PUBLIC_URL did not report healthy after deploy."
+          exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Deploy: ${{ job.status }}"
+            echo "- Release: \`$IMAGE_TAG\`"
+            echo "- Images: \`$IMAGE_PREFIX/*:$IMAGE_TAG\`"
+            echo "- Roll back: run **Release** manually with \`image_tag\` set to an earlier commit SHA."
+          } >> "$GITHUB_STEP_SUMMARY"
