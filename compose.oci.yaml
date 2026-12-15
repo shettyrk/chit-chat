@@ -8,3 +8,8 @@ services:
     healthcheck:
       test: ["CMD", "wget", "-qO", "-", "http://127.0.0.1/healthz"]
     ports: ["127.0.0.1:18081:80"]
+  # No SMS provider yet, so show the login code on screen. This lets anyone
+  # sign in as any phone number: remove it once OtpService sends SMS.
+  user-service:
+    environment:
+      OTP_RETURN_CODE: "true"
