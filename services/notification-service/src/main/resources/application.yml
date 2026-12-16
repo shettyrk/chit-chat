@@ -31,3 +31,11 @@ chitchat:
     jetstream:
       enabled: ${JETSTREAM_ENABLED:true}
       retention: ${JETSTREAM_RETENTION:3d}
+  push:
+    enabled: ${PUSH_ENABLED:true}
+    user-service-url: ${USER_SERVICE_URL:http://localhost:8081}
+    expo-url: ${EXPO_PUSH_URL:https://exp.host/--/api/v2/push/send}
+    # Only needed when "enhanced push security" is enabled in the Expo project.
+    expo-access-token: ${EXPO_ACCESS_TOKEN:}
+    # false sends "New message" so message text never leaves your servers.
+    include-content: ${PUSH_INCLUDE_CONTENT:true}

@@ -305,6 +305,10 @@ services:
       NATS_URL: nats://nats:4222
       JETSTREAM_ENABLED: ${JETSTREAM_ENABLED:-true}
       JETSTREAM_RETENTION: ${JETSTREAM_RETENTION:-3d}
+      USER_SERVICE_URL: http://user-service:8081
+      PUSH_ENABLED: ${PUSH_ENABLED:-true}
+      PUSH_INCLUDE_CONTENT: ${PUSH_INCLUDE_CONTENT:-true}
+      EXPO_ACCESS_TOKEN: ${EXPO_ACCESS_TOKEN:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8085/actuator/health | grep -q UP"]
       interval: 15s
@@ -313,6 +317,7 @@ services:
       start_period: 60s
     depends_on:
       nats: { condition: service_healthy }
+      user-service: { condition: service_healthy }
     networks: [private]
     logging: *default-logging
     <<: *java-service

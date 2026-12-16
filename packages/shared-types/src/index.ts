@@ -12,3 +12,4 @@ export * from './message.js';
 export * from './presence.js';
 export * from './call.js';
 export * from './realtime.js';
+export * from './status.js';

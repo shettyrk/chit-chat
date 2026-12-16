@@ -3,6 +3,7 @@ package com.chitchat.notification;
 import com.chitchat.common.config.ChitChatProperties;
 import com.chitchat.common.messaging.EventStreams;
 import com.chitchat.common.messaging.Subjects;
+import com.chitchat.notification.push.PushNotifier;
 import io.nats.client.Connection;
 import io.nats.client.Dispatcher;
 import io.nats.client.JetStream;
@@ -16,7 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -52,11 +52,13 @@ public class NotificationSubscriber {
     private static final int MAX_DELIVER = 5;
 
     private final Connection nats;
+    private final PushNotifier pushes;
     private final boolean durable;
     private final List<Dispatcher> dispatchers = new ArrayList<>();
 
-    public NotificationSubscriber(Connection nats, ChitChatProperties properties) {
+    public NotificationSubscriber(Connection nats, PushNotifier pushes, ChitChatProperties properties) {
         this.nats = nats;
+        this.pushes = pushes;
         this.durable = properties.getNats().getJetstream().isEnabled();
     }
 
@@ -130,13 +132,12 @@ public class NotificationSubscriber {
         }
     }
 
-    private void handle(Message message, String kind) {
-        log.info(
-                "{} notification candidate from {}: {}",
-                kind,
-                message.getSubject(),
-                new String(message.getData(), StandardCharsets.UTF_8)
-        );
+    private void handle(Message message, String kind) throws Exception {
+        if ("call".equals(kind)) {
+            pushes.onCallInvite(message.getData());
+        } else {
+            pushes.onMessage(message.getData());
+        }
     }
 
     @PreDestroy

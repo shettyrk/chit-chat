@@ -293,6 +293,26 @@ Before the first production call:
 docker compose -f docker-compose.prod.yml logs coturn | tail -50
 ```
 
+## Status updates and push notifications
+
+**Status (24-hour updates)** is served by message-service at `/api/statuses`. Nothing to configure: the `V4__status_updates` migration runs on deploy. You see someone's status only when you have each other's numbers saved, and never across a block. Text is encrypted at rest like messages, media URLs are signed per read, and expired statuses are deleted hourly.
+
+**Push notifications** reach phones while the app is closed. The mobile app registers an Expo push token with user-service, and notification-service sends each new message and call invite through [Expo's push service](https://docs.expo.dev/push-notifications/overview/), which forwards to FCM and APNs. The server needs no Google or Apple keys.
+
+To turn it on:
+
+1. In the mobile app repo, run `npx eas-cli init` once. Push tokens require the EAS project id it writes into `app.json`.
+2. For Android, upload your FCM credentials to EAS (`npx eas-cli credentials`). iOS push keys are handled by EAS during the build.
+3. Optional `.env` settings on the server:
+
+   | Variable | Default | Effect |
+   | --- | --- | --- |
+   | `PUSH_ENABLED` | `true` | Master switch for sending pushes |
+   | `PUSH_INCLUDE_CONTENT` | `true` | `false` sends "New message" instead of the text, so message content never passes through Expo, Google or Apple |
+   | `EXPO_ACCESS_TOKEN` | empty | Needed only if you enable "enhanced push security" in the Expo project |
+
+notification-service must be able to reach `https://exp.host` over HTTPS. Tokens Expo reports as unregistered (app uninstalled) are deleted automatically. Muting a chat is currently a per-device setting, so a muted chat can still push while the app is closed.
+
 ## Mobile release
 
 `react-native-webrtc` contains native code, so the app cannot run in Expo Go and

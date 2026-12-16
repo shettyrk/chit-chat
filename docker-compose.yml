@@ -212,9 +212,14 @@ services:
     restart: unless-stopped
     environment:
       <<: [*java-env, *secrets-env]
+      USER_SERVICE_URL: http://user-service:8081
+      # Off by default in development so local test traffic never reaches Expo.
+      PUSH_ENABLED: ${PUSH_ENABLED:-false}
     depends_on:
       nats:
         condition: service_healthy
+      user-service:
+        condition: service_started
 
   web:
     build:

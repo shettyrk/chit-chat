@@ -3,6 +3,7 @@ package com.chitchat.user.service;
 import com.chitchat.user.domain.User;
 import com.chitchat.user.domain.UserRepository;
 import com.chitchat.user.dto.UserDtos;
+import com.chitchat.user.push.PushTokenService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -28,19 +29,22 @@ public class UserAccountService {
     private final PhoneNumberNormalizer phoneNumbers;
     private final OtpService otp;
     private final TokenService tokens;
+    private final PushTokenService pushTokens;
 
     public UserAccountService(
             UserRepository users,
             PasswordEncoder passwordEncoder,
             PhoneNumberNormalizer phoneNumbers,
             OtpService otp,
-            TokenService tokens
+            TokenService tokens,
+            PushTokenService pushTokens
     ) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.phoneNumbers = phoneNumbers;
         this.otp = otp;
         this.tokens = tokens;
+        this.pushTokens = pushTokens;
     }
 
     public UserDtos.OtpStartView startOtp(String rawPhone) {
@@ -154,6 +158,8 @@ public class UserAccountService {
     public Map<String, Object> deleteAccount(Long userId, String accessToken) {
         User user = requireUser(userId);
         tokens.revokeAllSessions(userId, accessToken);
+        // A deleted account must stop receiving pushes on its devices at once.
+        pushTokens.forgetUser(userId);
         user.setDeleted(true);
         user.setName("Deleted user");
         user.setPhone("deleted:" + userId);
