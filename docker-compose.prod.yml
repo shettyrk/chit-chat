@@ -37,7 +37,7 @@ x-datasource-env: &datasource-env
 
 services:
   mysql:
-    image: mysql:8.4
+    image: mysql:26.7
     restart: unless-stopped
     command:
       - --character-set-server=utf8mb4
@@ -58,7 +58,7 @@ services:
     <<: *default-security
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
@@ -73,7 +73,7 @@ services:
     <<: *default-security
 
   nats:
-    image: nats:2.10-alpine
+    image: nats:2.12-alpine
     restart: unless-stopped
     command: ["-js", "-sd", "/data", "-m", "8222"]
     volumes:
@@ -92,7 +92,7 @@ services:
   # TURN_MIN_PORT-TURN_MAX_PORT/udp in the cloud firewall too — a security list
   # that blocks them is the most common reason relayed calls fail.
   coturn:
-    image: coturn/coturn:4.6-alpine
+    image: coturn/coturn:4.19-alpine
     restart: unless-stopped
     network_mode: host
     command:
@@ -340,7 +340,7 @@ services:
     <<: *default-security
 
   caddy:
-    image: caddy:2.8-alpine
+    image: caddy:2.11-alpine
     restart: unless-stopped
     environment:
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN in .env}
