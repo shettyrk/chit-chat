@@ -81,7 +81,7 @@ spring:
         - id: message-service
           uri: ${MESSAGE_SERVICE_URL:http://localhost:8083}
           predicates:
-            - Path=/api/messages/**,/api/media/**
+            - Path=/api/messages/**,/api/media/**,/api/statuses/**
 
         - id: call-service
           uri: ${CALL_SERVICE_URL:http://localhost:8086}

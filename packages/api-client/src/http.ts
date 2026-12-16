@@ -7,6 +7,7 @@ import type {
   ChatMembers,
   ContactSaveResult,
   CreateChatRequest,
+  CreateStatusRequest,
   DeliveryStatus,
   IceServersResponse,
   LoginRequest,
@@ -17,12 +18,17 @@ import type {
   OtpVerifyRequest,
   PresenceView,
   ProfileUpdate,
+  PushTokenRequest,
   RegisterRequest,
   ReportRequest,
   SendMessageRequest,
   Session,
   SignalRequest,
   StartCallRequest,
+  StatusFeed,
+  StatusId,
+  StatusItem,
+  StatusViewer,
   User,
   UserId,
 } from '@chitchat/shared-types';
@@ -355,6 +361,38 @@ export class ApiClient {
 
   getCallHistory(options: { chatId?: ChatId; page?: number; size?: number } = {}): Promise<CallHistoryPage> {
     return this.request('/api/calls', { query: { ...options } });
+  }
+
+  // -- status updates ----------------------------------------------------
+
+  getStatusFeed(): Promise<StatusFeed> {
+    return this.request('/api/statuses');
+  }
+
+  createStatus(request: CreateStatusRequest): Promise<StatusItem> {
+    return this.request('/api/statuses', { method: 'POST', body: request });
+  }
+
+  markStatusViewed(statusId: StatusId): Promise<unknown> {
+    return this.request(`/api/statuses/${statusId}/views`, { method: 'POST' });
+  }
+
+  getStatusViewers(statusId: StatusId): Promise<StatusViewer[]> {
+    return this.request(`/api/statuses/${statusId}/views`);
+  }
+
+  deleteStatus(statusId: StatusId): Promise<unknown> {
+    return this.request(`/api/statuses/${statusId}`, { method: 'DELETE' });
+  }
+
+  // -- push notifications ------------------------------------------------
+
+  registerPushToken(request: PushTokenRequest): Promise<unknown> {
+    return this.request('/api/users/me/push-tokens', { method: 'POST', body: request });
+  }
+
+  unregisterPushToken(token: string): Promise<unknown> {
+    return this.request('/api/users/me/push-tokens', { method: 'DELETE', query: { token } });
   }
 
   // -- transport ---------------------------------------------------------
