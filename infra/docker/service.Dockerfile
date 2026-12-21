@@ -8,7 +8,7 @@
 
 # The jar is platform-independent, so compile natively on the build host even
 # when producing an arm64 image; only the runtime stage is per-architecture.
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.10.2-eclipse-temurin-27 AS build
 ARG SERVICE
 WORKDIR /workspace
 
@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/root/.m2,sharing=locked \
     && cp "services/${SERVICE}/target/${SERVICE}-"*.jar /workspace/app.jar
 
 # --- runtime layer ----------------------------------------------------------
-FROM eclipse-temurin:21-jre-jammy AS runtime
+FROM eclipse-temurin:25-jre-jammy AS runtime
 
 # Kept above ARG SERVICE so this layer is identical for every service.
 RUN apt-get update \

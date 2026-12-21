@@ -4,7 +4,7 @@
 # on the workspace packages under packages/.
 
 # The output is static files, so build natively even for an arm64 image.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 WORKDIR /repo
 
 # Manifests first so the dependency layer caches independently of source.
@@ -26,6 +26,6 @@ COPY apps/web/ apps/web/
 
 RUN npm run build:packages && npm run build --workspace @chitchat/web
 
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.31-alpine AS runtime
 COPY --from=build /repo/apps/web/dist /usr/share/nginx/html
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
