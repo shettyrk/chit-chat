@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@chitchat/shared-types": "1.0.0",
-    "@stomp/stompjs": "^7.0.0"
+    "@stomp/stompjs": "^7.5.0"
   },
   "devDependencies": {
     "vitest": "^2.1.8"
